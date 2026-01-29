@@ -26,6 +26,7 @@ my_domains = {
             "6ant": "6AntMaze-v0",
             "8ant": "8AntMaze-v0",
             "my_ant":"MyAntMaze-v0",
+            "my_hum":"MyHumanoidMaze-v0",
             "2ant_dense": "2AntMazeDense-v0",
             "4ant_dense": "4AntMazeDense-v0",
             "6ant_dense": "6AntMazeDense-v0",
@@ -33,9 +34,9 @@ my_domains = {
 }
 
 train_env_params = {
-                    "id": my_domains["ant_dense"],
+                    "id": my_domains["6ant"],
                     # "exclude_current_positions_from_observation":False,
-                    "max_episode_steps":400,
+                    "max_episode_steps":750,
                     # "render_mode": "human",
                     # "num_legs":8
                     }

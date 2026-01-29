@@ -223,8 +223,20 @@ class ModalAlg(Algorithm):
         # self.orchestrator.model.learn(**kwargs)
 
     #TODO expand the ModalAlg save and load functions to store and retrieve the ModalControllers as well.
+    
+    #TODO the problem is that we are already loading the controllers at init stage.
+    #without some kind of conceptual refactorization there's no need to add these methods
+    
     def save(self, path, name):
         self.orchestrator.model.save(path, name)
+        # controller_dir = os.path.join(path, 'controllers')
+        # if not os.path.exists(controller_dir):
+        #     os.makedirs(controller_dir)
+        # for i,c in enumerate(self.controllers):
+        #     c.save(controller_dir, c.name)
+
 
     def load(self, path):
         self.orchestrator.model.load(path)
+        # controller_dir = os.path.join(path, 'controllers')
+        # for controller_path in os.listdir(controller_dir):

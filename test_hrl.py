@@ -19,19 +19,28 @@ from modes.tasks import *
 # AntMaze_UMaze-v4
 #
 # PointMaze_UMaze-v4
-#
+# "2ant": "2AntMaze-v0",
+# "4ant": "4AntMaze-v0",
+# "6ant": "6AntMaze-v0",
+# "8ant": "8AntMaze-v0",
+# "my_ant":"MyAntMaze-v0",
+# "my_hum":"MyHumanoidMaze-v0",
+# "2ant_dense": "2AntMazeDense-v0",
+# "4ant_dense": "4AntMazeDense-v0",
+# "6ant_dense": "6AntMazeDense-v0",
+# "8ant_dense": "8AntMazeDense-v0"
 
 if __name__=="__main__":
 
     train_env_params = {
-                        "id": "AntMaze_UMazeDense-v4",
+                        "id": "6AntMazeDense-v0",
                         # "exclude_current_positions_from_observation":False,
-                        "max_episode_steps":600,
+                        "max_episode_steps":750,
                         "render_mode": "human",
                         "maze_map": [
                                 [1, 1, 1, 1, 1],
                                 [1, 0, 0, 0, 1],
-                                [1, 0, 0, 0, 1],
+                                [1, 1, 1, 0, 1],
                                 [1, 0, 0, 0, 1],
                                 [1, 1, 1, 1, 1],
                                 ]
@@ -41,7 +50,7 @@ if __name__=="__main__":
     env = AntPlane(env, random_resets= True,
                             reset_map = [[0, 0, 0, 0, 0],
                                          [0, 1, 1, 1, 0],
-                                         [0, 1, 1, 1, 0],
+                                         [0, 0, 0, 1, 0],
                                          [0, 1, 1, 1, 0],
                                          [0, 0, 0, 0, 0]],                
         map_scale = 4,
@@ -61,11 +70,14 @@ if __name__=="__main__":
     modal_alg_params = { 
                          "num_modes": 2,
                          "orchestrator_config": "configs/controllers/AntOrchestrator.json",
-                         "mode_configs": ["configs/controllers/AntWalker.json",
-                                          "configs/controllers/AntRotator.json"]
+                         "mode_configs": ["configs/controllers/AntWalker6L.json",
+                                          "configs/controllers/AntRotator6L.json"]
                         }
     
     model = ModalAlg("modes", env, **modal_alg_params)
+
+    # model.load("models/MazeModes/model:AntModes_1")
+    model.load("models/MazeModes6L/model:AntModes6L_2")
 
     # maze = gym.make("Ant-v4",exclude_current_positions_from_observation=False, max_episode_steps=1000)
     # env = Subtask(maze, move)
@@ -73,18 +85,21 @@ if __name__=="__main__":
     # model = baseline.get_model() #extract the actual stable baselines model from the Baseline object
 
 #     model.learn(total_timesteps=4000000, run_params = run_params)
-    model.learn(total_timesteps=4000000)
+    # model.learn(total_timesteps=4000000)
     # model.save()
-    # test_env = gym.make(**train_env_params)
-    # test_env = AntPlane(test_env)
+    test_env = gym.make(**train_env_params)
+    test_env = AntPlane(test_env)
 
     # observation, info = test_env.reset(options = reset_options)
-    # for _ in range(500000):
-    #     # print(observation)
-    #     action, _states = model.predict(observation)
-    #     observation, reward, terminated, truncated, info = test_env.step(action)
-    #     print(action, observation, reward)
-    #     # test_env.render()
-    #     if terminated or truncated:
-    #         observation, info = test_env.reset(options = reset_options)
+    observation, info = test_env.reset()
+
+    for _ in range(500000):
+        # print(observation)
+        action, _states = model.predict(observation)
+        observation, reward, terminated, truncated, info = test_env.step(action)
+        print(action, observation, reward)
+        # test_env.render()
+        if terminated or truncated:
+            # observation, info = test_env.reset(options = reset_options)
+            observation, info = test_env.reset()
     # env.close()

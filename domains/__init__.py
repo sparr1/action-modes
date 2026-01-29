@@ -2,6 +2,7 @@ from gymnasium.envs.registration import register
 from .ant_variable_legs import AntVariableLegsEnv
 from .VAntMaze import VAntMazeEnv
 from .AntMaze import MyAntMazeEnv
+from .HumanoidMaze import MyHumanoidMazeEnv
 
 register(id="VarLegsAnt-v0",
     entry_point="domains:AntVariableLegsEnv",          # "<module>:<class or callable>"
@@ -29,6 +30,12 @@ register(id="4AntMaze-v0",
     )
 register(id="MyAntMaze-v0",
     entry_point="domains:MyAntMazeEnv",          # "<module>:<class or callable>"
+    max_episode_steps=1000,              # optional
+    order_enforce=True,                  # default; keeps Gymnasium API strict
+    kwargs={"render_mode":"human"}
+    )
+register(id="MyHumanoidMaze-v0",
+    entry_point="domains:MyHumanoidMazeEnv",          # "<module>:<class or callable>"
     max_episode_steps=1000,              # optional
     order_enforce=True,                  # default; keeps Gymnasium API strict
     kwargs={"render_mode":"human"}
