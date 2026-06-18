@@ -34,7 +34,7 @@ my_domains = {
 }
 
 train_env_params = {
-                    "id": my_domains["6ant"],
+                    "id": my_domains["my_hum"],
                     # "exclude_current_positions_from_observation":False,
                     "max_episode_steps":750,
                     # "render_mode": "human",
