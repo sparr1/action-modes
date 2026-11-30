@@ -10,6 +10,16 @@ each real decision uses fresh prior-initialized inner adaptation. Compilation
 and warmup use the initial observation without stepping the environment; their
 controller draws are discarded before scoring.
 
+The Dog Trot ablation matrix `ambi_dog_trot_posttanh_ablations.json` applies the
+Humanoid Walk iteration, critic-update, and actor-update sweeps to the seed-55
+post-tanh sampled checkpoints at 500,000 and 1,000,000 decisions. Each checkpoint
+has 16 settings with a shared J8/H3/C16/A4 reference, 128 imagined trajectories
+per round and 10 consecutive full episodes per setting. Use
+`slurm/humanoid_walk_ablation.py --task dog-trot --checkpoint-step <step>` with
+the verified weight and sidecar SHA-256 sums and a separate output directory
+per checkpoint and setting. `--preflight` verifies the checkpoint and lists
+the allowed settings before evaluation.
+
 The prior and inner SAC each receive their own environment initialized with
 the same seed. Episode indices (0–9 in artifacts, 1–10 in plots) identify the
 paired observations; hashes of the initial observations must agree before

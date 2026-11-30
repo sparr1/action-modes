@@ -3,7 +3,7 @@ import json
 import pytest
 
 from slurm.humanoid_walk_ablation import (
-    GRAPH, MATRIX, expected_workload, validate_checkpoint, validate_result,
+    DOG_TROT_MATRIX, GRAPH, MATRIX, expected_workload, main, validate_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
 from utils.eval_series import _file_digest
@@ -85,6 +85,40 @@ def test_checkpoint_hash_must_match(checkpoint):
     weight, _, metadata_hash = checkpoint
     with pytest.raises(ValueError, match="SHA-256"):
         validate_checkpoint(weight, "0" * 64, metadata_hash)
+
+
+@pytest.mark.parametrize("step", [500_000, 1_000_000])
+def test_dog_trot_preflight_matches_the_three_walk_sweeps(checkpoint, step, capsys):
+    weight, weight_hash, _ = checkpoint
+    metadata_path = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(metadata_path.read_text())
+    metadata["checkpoint"]["step"] = step
+    metadata["trial_run_params"]["name"] = "ambi_posttanh_outer_adapt_dog_trot"
+    metadata["experiment_params"]["env_params"]["task"] = "dog-trot"
+    metadata_path.write_text(json.dumps(metadata))
+    metadata_hash = _file_digest(metadata_path)
+    dog_matrix = load_preset_matrix(DOG_TROT_MATRIX)
+    walk_matrix = load_preset_matrix(MATRIX)
+    walk_sweeps = walk_matrix["comparisons"]["ablation"]["variants"]
+    expected = {key: value for key, value in walk_sweeps.items() if key not in {"h1", "h5"}}
+    assert dog_matrix["comparisons"]["ablation"]["variants"] == expected
+    assert dog_matrix["evaluation"] == walk_matrix["evaluation"]
+    assert dog_matrix["shared_alg_params"] == walk_matrix["shared_alg_params"]
+
+    main([
+        "--task", "dog-trot", "--checkpoint-step", str(step), "--preflight",
+        "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash,
+        "--metadata-sha256", metadata_hash,
+    ])
+    verified = json.loads(capsys.readouterr().out)
+    assert verified == {
+        "checkpoint_step": step,
+        "settings": list(expected),
+        "source_run": dog_matrix["source_run"],
+    }
+    wrong_step = 500_000 if step == 1_000_000 else 1_000_000
+    with pytest.raises(ValueError, match="Expected the seed-55"):
+        validate_checkpoint(weight, weight_hash, metadata_hash, task="dog-trot", step=wrong_step)
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])

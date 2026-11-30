@@ -1,4 +1,4 @@
-"""Run one setting from the Humanoid Walk frozen-checkpoint ablation."""
+"""Run one setting from a frozen-checkpoint DMControl ablation."""
 
 import argparse
 import json
@@ -17,24 +17,32 @@ from utils.eval_series import _atomic_json, _file_digest
 
 
 MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_ablations.json"
+DOG_TROT_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_ablations.json"
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
+CAMPAIGNS = {
+    "humanoid-walk": (MATRIX, "ambi_inner_entropy_posttanh_outer_adapt", (STEP,)),
+    "dog-trot": (DOG_TROT_MATRIX, "ambi_posttanh_outer_adapt_dog_trot", (500_000, STEP)),
+}
 
 
-def validate_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256):
+def validate_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task="humanoid-walk", step=STEP):
+    _, run_name, allowed_steps = CAMPAIGNS[task]
+    if step not in allowed_steps:
+        raise ValueError(f"Unsupported {task} ablation checkpoint step: {step}.")
     context = load_checkpoint_context(checkpoint)
     if _file_digest(checkpoint) != checkpoint_sha256 or _file_digest(context.source) != metadata_sha256:
         raise ValueError("Checkpoint or sidecar SHA-256 differs from the verified source.")
     run = context.trial_run_params
     env = context.experiment_params["env_params"]
     parameters = run["alg_params"]
-    if (context.metadata["checkpoint"]["step"] != STEP
-            or run["name"] != "ambi_inner_entropy_posttanh_outer_adapt"
+    if (context.metadata["checkpoint"]["step"] != step
+            or run["name"] != run_name
             or run["seed"] != 55
             or run["env"] != "DMControl-v0"
-            or env.get("task") != "humanoid-walk" or env.get("obs", "state") != "state"
+            or env.get("task") != task or env.get("obs", "state") != "state"
             or parameters.get("train_unroll_horizon") != 3):
-        raise ValueError("Expected the seed-55 post-tanh sampled Humanoid Walk state checkpoint at 1M.")
+        raise ValueError(f"Expected the seed-55 post-tanh sampled {task} state checkpoint at {step:,}.")
     return context
 
 
@@ -55,12 +63,12 @@ def expected_workload(parameters):
     }
 
 
-def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps):
+def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *, matrix_path=MATRIX):
     result, = payload["results"]
     parameters = resolved["algorithm_config"]["alg_params"]
     expects_graph = parameters["inner_operator"] == "sac"
     if (payload["checkpoint_sha256"] != checkpoint_sha256
-            or payload["matrix_sha256"] != _file_digest(MATRIX)
+            or payload["matrix_sha256"] != _file_digest(matrix_path)
             or not payload["deterministic_execution"]
             or result["selector"] != resolved["selector"]
             or result["execution_action"] != "mean"
@@ -95,12 +103,12 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps):
 
 
 def main(argv=None):
-    matrix = load_preset_matrix(MATRIX)
-    settings = list(matrix["comparisons"]["ablation"]["variants"])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-settings", action="store_true")
     parser.add_argument("--preflight", action="store_true", help="Verify checkpoint provenance without CUDA.")
-    parser.add_argument("--setting", choices=settings)
+    parser.add_argument("--task", choices=CAMPAIGNS, default="humanoid-walk")
+    parser.add_argument("--checkpoint-step", type=int, default=STEP)
+    parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-sha256")
     parser.add_argument("--metadata-sha256")
@@ -108,19 +116,27 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="A new, setting-owned output directory.")
     parser.add_argument("--smoke", action="store_true", help="Run two 8-decision episodes instead of the paper protocol.")
     args = parser.parse_args(argv)
+    matrix_path, _, _ = CAMPAIGNS[args.task]
+    matrix = load_preset_matrix(matrix_path)
+    settings = list(matrix["comparisons"]["ablation"]["variants"])
     if args.list_settings:
         print("\n".join(settings))
         return
     if not all((args.checkpoint, args.checkpoint_sha256, args.metadata_sha256)):
         parser.error("Provide --checkpoint, --checkpoint-sha256 and --metadata-sha256.")
-    context = validate_checkpoint(args.checkpoint, args.checkpoint_sha256, args.metadata_sha256)
+    context = validate_checkpoint(
+        args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
+        task=args.task, step=args.checkpoint_step,
+    )
     if args.preflight:
         for setting in settings:
-            resolve_preset(MATRIX, f"ablation/{setting}", matrix=matrix, checkpoint_context=context)
-        print(json.dumps({"checkpoint_step": STEP, "settings": settings, "source_run": matrix["source_run"]}))
+            resolve_preset(matrix_path, f"ablation/{setting}", matrix=matrix, checkpoint_context=context)
+        print(json.dumps({"checkpoint_step": args.checkpoint_step, "settings": settings, "source_run": matrix["source_run"]}))
         return
     if not all((args.setting, args.gpu_type, args.output)):
         parser.error("Provide --setting, --gpu-type and --output for evaluation.")
+    if args.setting not in settings:
+        parser.error(f"--setting must be one of {', '.join(settings)} for {args.task}.")
     if os.environ.get("WANDB_MODE") != "disabled":
         raise ValueError("Set WANDB_MODE=disabled for the ablation workers.")
 
@@ -133,20 +149,20 @@ def main(argv=None):
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
     selector = f"ablation/{args.setting}"
-    resolved = resolve_preset(MATRIX, selector, matrix=matrix, checkpoint_context=context)
+    resolved = resolve_preset(matrix_path, selector, matrix=matrix, checkpoint_context=context)
     evaluation = resolved["evaluation"]
     max_steps = 8 if args.smoke else evaluation["max_steps"]
     count = 2 if args.smoke else evaluation["num_episodes"]
     sampling = consecutive_protocol({**evaluation, "num_episodes": count})
     args.output.mkdir(parents=True, exist_ok=False)
     payload = evaluate_matrix(
-        MATRIX, args.checkpoint, selectors=[selector], num_episodes=count, max_steps=max_steps,
+        matrix_path, args.checkpoint, selectors=[selector], num_episodes=count, max_steps=max_steps,
         device="cuda", bundle_dir=args.output / "bundle", source_run=matrix["source_run"], stage_results=False,
     )
-    validate_result(payload, resolved, args.checkpoint_sha256, sampling, max_steps)
+    validate_result(payload, resolved, args.checkpoint_sha256, sampling, max_steps, matrix_path=matrix_path)
     _atomic_json(args.output / "results.json", payload)
     receipt = {
-        "setting": args.setting, "source_run": matrix["source_run"], "checkpoint_step": STEP,
+        "setting": args.setting, "source_run": matrix["source_run"], "checkpoint_step": args.checkpoint_step,
         "checkpoint_sha256": args.checkpoint_sha256, "metadata_sha256": args.metadata_sha256,
         "matrix_sha256": payload["matrix_sha256"], "gpu": torch.cuda.get_device_name(),
         "float32_matmul_precision": torch.get_float32_matmul_precision(),
