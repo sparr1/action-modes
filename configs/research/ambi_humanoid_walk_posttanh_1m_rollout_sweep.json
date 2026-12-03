@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Rollouts per round at fixed J8/H3/C16/A4 on the frozen 1M Humanoid Walk checkpoints for training seeds 55, 56 and 57.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/n32",
+      "ablation/n64",
+      "ablation/n192"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "n128",
+      "variants": {
+        "n32": {"alg_params": {"inner_rollouts_per_round": 32}},
+        "n64": {"alg_params": {"inner_rollouts_per_round": 64}},
+        "n128": {"description": "J8/H3/C16/A4 cell from the original Humanoid Walk factorial grid."},
+        "n192": {"alg_params": {"inner_rollouts_per_round": 192}}
+      }
+    }
+  }
+}

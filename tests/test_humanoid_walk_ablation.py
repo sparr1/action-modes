@@ -5,7 +5,8 @@ import pytest
 
 from slurm.humanoid_walk_ablation import (
     DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
-    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, expected_workload, main, validate_checkpoint, validate_result,
+    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_ROLLOUT_SWEEP_MATRIX,
+    expected_workload, main, validate_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
 from utils.eval_series import _file_digest
@@ -25,7 +26,7 @@ def checkpoint(tmp_path):
             "seed": 55, "env": "DMControl-v0", "alg": "AMBITDMPC2/AMBITDMPC2",
             "alg_params": {
                 "inner_operator": "sac", "inner_solve_interval": 1,
-                "inner_replay_sampling": "with_replacement", "inner_replay_capacity": 3072,
+                "inner_replay_sampling": "with_replacement", "inner_replay_capacity": 3072, "inner_batch_size": 256,
                 "inner_critic_initialization": "prior", "inner_temperature_mode": "inherit_outer",
                 "inner_q_actor_reduction": "mean_pair", "inner_q_target_reduction": "min_pair",
                 "train_unroll_horizon": 3,
@@ -248,6 +249,37 @@ def test_humanoid_walk_factorial_grid_pins_seed_and_preserves_protocol(checkpoin
             "inner_cuda_graph_used": 1,
             "inner_compile_fallback": 0,
         }
+
+
+def test_humanoid_walk_rollout_sweep_changes_only_rollouts_and_reuses_n128(checkpoint, capsys):
+    context = validate_checkpoint(*checkpoint)
+    rollout = load_preset_matrix(WALK_ROLLOUT_SWEEP_MATRIX)
+    grid = load_preset_matrix(WALK_FACTORIAL_GRID_MATRIX)
+    assert rollout["shared_alg_params"] == grid["shared_alg_params"]
+    assert {k: v for k, v in rollout["evaluation"].items() if k != "default_presets"} == {
+        k: v for k, v in grid["evaluation"].items() if k != "default_presets"
+    }
+    main(["--task", "humanoid-walk", "--walk-rollout-sweep", "--training-seed", "55", "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == ["n32", "n64", "n192"]
+    baseline = resolve_preset(
+        WALK_FACTORIAL_GRID_MATRIX, "ablation/j8-c16-a4", matrix=grid, checkpoint_context=context,
+    )["algorithm_config"]["alg_params"]
+    for n in (32, 64, 128, 192):
+        params = resolve_preset(
+            WALK_ROLLOUT_SWEEP_MATRIX, f"ablation/n{n}", matrix=rollout, checkpoint_context=context,
+        )["algorithm_config"]["alg_params"]
+        assert params == {**baseline, "inner_rollouts_per_round": n}
+        assert params["inner_replay_sampling"] == "with_replacement"
+        assert params["inner_batch_size"] == 256
+        assert expected_workload(params) == {
+            "inner_rounds": 8,
+            "inner_model_steps": 8 * n * 3,
+            "inner_critic_optimizer_steps": 128,
+            "inner_actor_optimizer_steps": 32,
+            "inner_cuda_graph_used": 1,
+            "inner_compile_fallback": 0,
+        }
+        assert 8 * n * 3 <= params["inner_replay_capacity"] == 5120
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])

@@ -37,6 +37,12 @@ verified weights and sidecar hashes. The training seed selects the checkpoint
 and source run. All cells share environment and controller seed 55 and execute
 mean actions over ten consecutive full episodes.
 
+Use `--task humanoid-walk --walk-rollout-sweep --training-seed <seed>` for the
+N32/N64/N192 rollout sweep at J8/H3/C16/A4. The sweep uses the same pinned 1M
+checkpoints, 5,120-transition replay capacity and episode stream as the grid.
+The N128 cell comes from the grid. Sampling with replacement keeps the saved
+batch size of 256 when the first round supplies 96 or 192 transitions.
+
 The prior and inner SAC each receive their own environment initialized with
 the same seed. Episode indices (0–9 in artifacts, 1–10 in plots) identify the
 paired observations; hashes of the initial observations must agree before

@@ -21,6 +21,7 @@ DOG_TROT_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_ablations.json
 DOG_TROT_FACTORIAL_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_ablations.json"
 DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_grid.json"
 WALK_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_factorial_grid.json"
+WALK_ROLLOUT_SWEEP_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_rollout_sweep.json"
 WALK_GRID_CHECKPOINTS = {
     55: (
         "rwgao_b-brown-university/ambi/fc7c433ab4734a5aa7eb1717e2165969",
@@ -138,7 +139,8 @@ def main(argv=None):
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
-    parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Checkpoint seed for the Humanoid Walk grid.")
+    factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the three new 1M Humanoid Walk rollout settings.")
+    parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Checkpoint seed for the Humanoid Walk grid or rollout sweep.")
     parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-sha256")
@@ -148,14 +150,15 @@ def main(argv=None):
     parser.add_argument("--smoke", action="store_true", help="Run two 8-decision episodes instead of the paper protocol.")
     args = parser.parse_args(argv)
     dog_factorial = args.factorial or args.factorial_grid
+    walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if args.walk_factorial_grid:
+    if walk_sweep:
         if args.task != "humanoid-walk" or args.checkpoint_step != STEP or args.training_seed is None:
-            parser.error("--walk-factorial-grid requires --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
-        matrix_path = WALK_FACTORIAL_GRID_MATRIX
+            parser.error("Humanoid Walk sweeps require --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
+        matrix_path = WALK_ROLLOUT_SWEEP_MATRIX if args.walk_rollout_sweep else WALK_FACTORIAL_GRID_MATRIX
     elif args.training_seed is not None:
-        parser.error("--training-seed is only supported by --walk-factorial-grid.")
+        parser.error("--training-seed requires --walk-factorial-grid or --walk-rollout-sweep.")
     elif args.factorial_grid:
         matrix_path = DOG_TROT_FACTORIAL_GRID_MATRIX
     elif args.factorial:
@@ -163,7 +166,7 @@ def main(argv=None):
     else:
         matrix_path = CAMPAIGNS[args.task][0]
     matrix = load_preset_matrix(matrix_path)
-    if dog_factorial or args.walk_factorial_grid:
+    if dog_factorial or walk_sweep:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
@@ -176,7 +179,7 @@ def main(argv=None):
         parser.error("Checkpoint SHA-256 must match the pinned Dog Trot factorial checkpoint.")
     seed = 55
     seed_info = {}
-    if args.walk_factorial_grid:
+    if walk_sweep:
         seed = args.training_seed
         source_run, weight_hash, sidecar_hash = WALK_GRID_CHECKPOINTS[seed]
         if (args.checkpoint_sha256, args.metadata_sha256) != (weight_hash, sidecar_hash):
