@@ -3,7 +3,8 @@ import json
 import pytest
 
 from slurm.humanoid_walk_ablation import (
-    DOG_TROT_MATRIX, GRAPH, MATRIX, expected_workload, main, validate_checkpoint, validate_result,
+    DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
+    expected_workload, main, validate_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
 from utils.eval_series import _file_digest
@@ -119,6 +120,44 @@ def test_dog_trot_preflight_matches_the_three_walk_sweeps(checkpoint, step, caps
     wrong_step = 500_000 if step == 1_000_000 else 1_000_000
     with pytest.raises(ValueError, match="Expected the seed-55"):
         validate_checkpoint(weight, weight_hash, metadata_hash, task="dog-trot", step=wrong_step)
+
+
+def test_dog_trot_factorial_selects_only_the_four_new_corners(checkpoint, capsys):
+    expected = {
+        "j2-c4-a4": (2, 4, 4),
+        "j2-c16-a1": (2, 16, 1),
+        "j8-c4-a1": (8, 4, 1),
+        "j2-c4-a1": (2, 4, 1),
+    }
+    matrix = load_preset_matrix(DOG_TROT_FACTORIAL_MATRIX)
+    axis_matrix = load_preset_matrix(DOG_TROT_MATRIX)
+    assert matrix["source_run"] == axis_matrix["source_run"]
+    assert matrix["shared_alg_params"] == axis_matrix["shared_alg_params"]
+    assert {key: val for key, val in matrix["evaluation"].items() if key != "default_presets"} == axis_matrix["evaluation"]
+    main(["--task", "dog-trot", "--factorial", "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(expected)
+
+    weight, weight_hash, _ = checkpoint
+    metadata_path = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(metadata_path.read_text())
+    metadata["trial_run_params"]["name"] = "ambi_posttanh_outer_adapt_dog_trot"
+    metadata["experiment_params"]["env_params"]["task"] = "dog-trot"
+    metadata_path.write_text(json.dumps(metadata))
+    context = validate_checkpoint(weight, weight_hash, _file_digest(metadata_path), task="dog-trot")
+    for setting, (rounds, critic, actor) in expected.items():
+        resolved = resolve_preset(DOG_TROT_FACTORIAL_MATRIX, f"ablation/{setting}", checkpoint_context=context)
+        params = resolved["algorithm_config"]["alg_params"]
+        assert expected_workload(params) == {
+            "inner_rounds": rounds,
+            "inner_model_steps": rounds * 128 * 3,
+            "inner_critic_optimizer_steps": rounds * critic,
+            "inner_actor_optimizer_steps": rounds * actor,
+            "inner_cuda_graph_used": 1,
+            "inner_compile_fallback": 0,
+        }
+
+    with pytest.raises(SystemExit, match="2"):
+        main(["--task", "dog-trot", "--factorial", "--checkpoint-step", "500000", "--list-settings"])
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])
