@@ -20,6 +20,24 @@ MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_ablations.json"
 DOG_TROT_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_ablations.json"
 DOG_TROT_FACTORIAL_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_ablations.json"
 DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_grid.json"
+WALK_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_factorial_grid.json"
+WALK_GRID_CHECKPOINTS = {
+    55: (
+        "rwgao_b-brown-university/ambi/fc7c433ab4734a5aa7eb1717e2165969",
+        "9ad07194115f4b2102b255cff6b1a966e31b23648117c0aa745ca62998d4d8ac",
+        "fcd46d20b62b4029edff8fe56169e59a157d60115955aa771c3ba754984d4105",
+    ),
+    56: (
+        "rwgao_b-brown-university/ambi/a467762dcbbf4bd9ba4372593ac40747",
+        "651c3ef902e5e781ab115231470a8e8679ccf8912feab5febd8c2db7aae516b4",
+        "8fc84088f71a7aa57175c5c6d9a9624cd7b3bb92fce1285f09e929dc2087deca",
+    ),
+    57: (
+        "rwgao_b-brown-university/ambi/c257a9e27503429aaebd4d95536712bf",
+        "324e436414862aab9f85dbd2325570524ba49ecefca246b01f6d2df39a84d197",
+        "c4cb7e4725b0c5cfc6007a0889980953e82cbf5b60fbf2da94e5f748f9b6150f",
+    ),
+}
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
 CAMPAIGNS = {
@@ -28,10 +46,16 @@ CAMPAIGNS = {
 }
 
 
-def validate_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task="humanoid-walk", step=STEP):
+def validate_checkpoint(
+    checkpoint, checkpoint_sha256, metadata_sha256, *, task="humanoid-walk", step=STEP, training_seed=55,
+):
     _, run_name, allowed_steps = CAMPAIGNS[task]
     if step not in allowed_steps:
         raise ValueError(f"Unsupported {task} ablation checkpoint step: {step}.")
+    if training_seed != 55:
+        if task != "humanoid-walk" or training_seed not in WALK_GRID_CHECKPOINTS:
+            raise ValueError(f"Unsupported {task} training seed: {training_seed}.")
+        run_name = f"{run_name}_seed{training_seed}"
     context = load_checkpoint_context(checkpoint)
     if _file_digest(checkpoint) != checkpoint_sha256 or _file_digest(context.source) != metadata_sha256:
         raise ValueError("Checkpoint or sidecar SHA-256 differs from the verified source.")
@@ -40,11 +64,11 @@ def validate_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task=
     parameters = run["alg_params"]
     if (context.metadata["checkpoint"]["step"] != step
             or run["name"] != run_name
-            or run["seed"] != 55
+            or run["seed"] != training_seed
             or run["env"] != "DMControl-v0"
             or env.get("task") != task or env.get("obs", "state") != "state"
             or parameters.get("train_unroll_horizon") != 3):
-        raise ValueError(f"Expected the seed-55 post-tanh sampled {task} state checkpoint at {step:,}.")
+        raise ValueError(f"Expected the seed-{training_seed} post-tanh sampled {task} state checkpoint at {step:,}.")
     return context
 
 
@@ -113,6 +137,8 @@ def main(argv=None):
     factorial = parser.add_mutually_exclusive_group()
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
+    factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
+    parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Checkpoint seed for the Humanoid Walk grid.")
     parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-sha256")
@@ -121,17 +147,23 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="A new, setting-owned output directory.")
     parser.add_argument("--smoke", action="store_true", help="Run two 8-decision episodes instead of the paper protocol.")
     args = parser.parse_args(argv)
-    use_factorial = args.factorial or args.factorial_grid
-    if use_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
+    dog_factorial = args.factorial or args.factorial_grid
+    if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if args.factorial_grid:
+    if args.walk_factorial_grid:
+        if args.task != "humanoid-walk" or args.checkpoint_step != STEP or args.training_seed is None:
+            parser.error("--walk-factorial-grid requires --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
+        matrix_path = WALK_FACTORIAL_GRID_MATRIX
+    elif args.training_seed is not None:
+        parser.error("--training-seed is only supported by --walk-factorial-grid.")
+    elif args.factorial_grid:
         matrix_path = DOG_TROT_FACTORIAL_GRID_MATRIX
     elif args.factorial:
         matrix_path = DOG_TROT_FACTORIAL_MATRIX
     else:
         matrix_path = CAMPAIGNS[args.task][0]
     matrix = load_preset_matrix(matrix_path)
-    if use_factorial:
+    if dog_factorial or args.walk_factorial_grid:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
@@ -140,16 +172,26 @@ def main(argv=None):
         return
     if not all((args.checkpoint, args.checkpoint_sha256, args.metadata_sha256)):
         parser.error("Provide --checkpoint, --checkpoint-sha256 and --metadata-sha256.")
-    if use_factorial and args.checkpoint_sha256 != matrix["checkpoint_contract"]["sha256"]:
+    if dog_factorial and args.checkpoint_sha256 != matrix["checkpoint_contract"]["sha256"]:
         parser.error("Checkpoint SHA-256 must match the pinned Dog Trot factorial checkpoint.")
+    seed = 55
+    seed_info = {}
+    if args.walk_factorial_grid:
+        seed = args.training_seed
+        source_run, weight_hash, sidecar_hash = WALK_GRID_CHECKPOINTS[seed]
+        if (args.checkpoint_sha256, args.metadata_sha256) != (weight_hash, sidecar_hash):
+            parser.error("Weights and sidecar SHA-256 must match the selected Humanoid Walk grid seed.")
+        seed_info["training_seed"] = seed
+    else:
+        source_run = matrix["source_run"]
     context = validate_checkpoint(
         args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
-        task=args.task, step=args.checkpoint_step,
+        task=args.task, step=args.checkpoint_step, training_seed=seed,
     )
     if args.preflight:
         for setting in settings:
             resolve_preset(matrix_path, f"ablation/{setting}", matrix=matrix, checkpoint_context=context)
-        print(json.dumps({"checkpoint_step": args.checkpoint_step, "settings": settings, "source_run": matrix["source_run"]}))
+        print(json.dumps({"checkpoint_step": args.checkpoint_step, "settings": settings, "source_run": source_run, **seed_info}))
         return
     if not all((args.setting, args.gpu_type, args.output)):
         parser.error("Provide --setting, --gpu-type and --output for evaluation.")
@@ -175,12 +217,12 @@ def main(argv=None):
     args.output.mkdir(parents=True, exist_ok=False)
     payload = evaluate_matrix(
         matrix_path, args.checkpoint, selectors=[selector], num_episodes=count, max_steps=max_steps,
-        device="cuda", bundle_dir=args.output / "bundle", source_run=matrix["source_run"], stage_results=False,
+        device="cuda", bundle_dir=args.output / "bundle", source_run=source_run, stage_results=False,
     )
     validate_result(payload, resolved, args.checkpoint_sha256, sampling, max_steps, matrix_path=matrix_path)
     _atomic_json(args.output / "results.json", payload)
     receipt = {
-        "setting": args.setting, "source_run": matrix["source_run"], "checkpoint_step": args.checkpoint_step,
+        "setting": args.setting, "source_run": source_run, "checkpoint_step": args.checkpoint_step, **seed_info,
         "checkpoint_sha256": args.checkpoint_sha256, "metadata_sha256": args.metadata_sha256,
         "matrix_sha256": payload["matrix_sha256"], "gpu": torch.cuda.get_device_name(),
         "float32_matmul_precision": torch.get_float32_matmul_precision(),

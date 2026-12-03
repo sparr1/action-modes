@@ -30,6 +30,13 @@ grid with J2/J4/J8, C4/C8/C16 and A1/A2/A4. The other 11 cells come from the
 original factorial and one-axis sweeps. The expanded matrix pins the same
 checkpoint, rollout budget and ten-episode evaluation.
 
+The 1M Humanoid Walk factorial uses the same 27-cell grid and evaluates
+Post-tanh sampled training seeds 55, 56 and 57. Use
+`--task humanoid-walk --walk-factorial-grid --training-seed <seed>` with the
+verified weights and sidecar hashes. The training seed selects the checkpoint
+and source run. All cells share environment and controller seed 55 and execute
+mean actions over ten consecutive full episodes.
+
 The prior and inner SAC each receive their own environment initialized with
 the same seed. Episode indices (0–9 in artifacts, 1–10 in plots) identify the
 paired observations; hashes of the initial observations must agree before

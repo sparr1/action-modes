@@ -5,7 +5,7 @@ import pytest
 
 from slurm.humanoid_walk_ablation import (
     DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
-    expected_workload, main, validate_checkpoint, validate_result,
+    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, expected_workload, main, validate_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
 from utils.eval_series import _file_digest
@@ -200,6 +200,54 @@ def test_dog_trot_factorial_grid_selects_only_missing_settings(checkpoint, capsy
         }
     with pytest.raises(SystemExit, match="2"):
         main(["--task", "dog-trot", "--factorial-grid", "--checkpoint-step", "500000", "--list-settings"])
+
+
+@pytest.mark.parametrize("seed", [55, 56, 57])
+def test_humanoid_walk_factorial_grid_pins_seed_and_preserves_protocol(checkpoint, capsys, monkeypatch, seed):
+    weight, weight_hash, _ = checkpoint
+    metadata_path = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(metadata_path.read_text())
+    metadata["trial_run_params"]["seed"] = seed
+    if seed != 55:
+        metadata["trial_run_params"]["name"] += f"_seed{seed}"
+    metadata_path.write_text(json.dumps(metadata))
+    sidecar_hash = _file_digest(metadata_path)
+    source, _, _ = WALK_GRID_CHECKPOINTS[seed]
+    matrix = load_preset_matrix(WALK_FACTORIAL_GRID_MATRIX)
+    dog = load_preset_matrix(DOG_TROT_FACTORIAL_GRID_MATRIX)
+    assert matrix["shared_alg_params"] == dog["shared_alg_params"]
+    assert {k: v for k, v in matrix["evaluation"].items() if k != "default_presets"} == {
+        k: v for k, v in dog["evaluation"].items() if k != "default_presets"
+    }
+    expected = {f"j{j}-c{c}-a{a}": (j, c, a) for j, c, a in product((2, 4, 8), (4, 8, 16), (1, 2, 4))}
+    args = ["--task", "humanoid-walk", "--walk-factorial-grid", "--training-seed", str(seed)]
+    main([*args, "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(expected)
+    preflight = [
+        *args, "--preflight", "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash,
+        "--metadata-sha256", sidecar_hash,
+    ]
+    with pytest.raises(SystemExit, match="2"):
+        main(preflight)
+    assert "must match the selected Humanoid Walk grid seed" in capsys.readouterr().err
+    monkeypatch.setitem(WALK_GRID_CHECKPOINTS, seed, (source, weight_hash, sidecar_hash))
+    main(preflight)
+    assert json.loads(capsys.readouterr().out) == {
+        "checkpoint_step": 1_000_000, "settings": list(expected), "source_run": source, "training_seed": seed,
+    }
+    context = validate_checkpoint(weight, weight_hash, sidecar_hash, training_seed=seed)
+    for setting, (j, c, a) in expected.items():
+        params = resolve_preset(
+            WALK_FACTORIAL_GRID_MATRIX, f"ablation/{setting}", matrix=matrix, checkpoint_context=context,
+        )["algorithm_config"]["alg_params"]
+        assert expected_workload(params) == {
+            "inner_rounds": j,
+            "inner_model_steps": j * 128 * 3,
+            "inner_critic_optimizer_steps": j * c,
+            "inner_actor_optimizer_steps": j * a,
+            "inner_cuda_graph_used": 1,
+            "inner_compile_fallback": 0,
+        }
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])
