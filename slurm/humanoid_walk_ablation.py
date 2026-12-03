@@ -19,6 +19,7 @@ from utils.eval_series import _atomic_json, _file_digest
 MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_ablations.json"
 DOG_TROT_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_ablations.json"
 DOG_TROT_FACTORIAL_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_ablations.json"
+DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_grid.json"
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
 CAMPAIGNS = {
@@ -109,7 +110,9 @@ def main(argv=None):
     parser.add_argument("--preflight", action="store_true", help="Verify checkpoint provenance without CUDA.")
     parser.add_argument("--task", choices=CAMPAIGNS, default="humanoid-walk")
     parser.add_argument("--checkpoint-step", type=int, default=STEP)
-    parser.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
+    factorial = parser.add_mutually_exclusive_group()
+    factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
+    factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-sha256")
@@ -118,11 +121,17 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, help="A new, setting-owned output directory.")
     parser.add_argument("--smoke", action="store_true", help="Run two 8-decision episodes instead of the paper protocol.")
     args = parser.parse_args(argv)
-    if args.factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
-        parser.error("--factorial requires --task dog-trot and the 1000000 checkpoint.")
-    matrix_path = DOG_TROT_FACTORIAL_MATRIX if args.factorial else CAMPAIGNS[args.task][0]
+    use_factorial = args.factorial or args.factorial_grid
+    if use_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
+        parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
+    if args.factorial_grid:
+        matrix_path = DOG_TROT_FACTORIAL_GRID_MATRIX
+    elif args.factorial:
+        matrix_path = DOG_TROT_FACTORIAL_MATRIX
+    else:
+        matrix_path = CAMPAIGNS[args.task][0]
     matrix = load_preset_matrix(matrix_path)
-    if args.factorial:
+    if use_factorial:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
@@ -131,7 +140,7 @@ def main(argv=None):
         return
     if not all((args.checkpoint, args.checkpoint_sha256, args.metadata_sha256)):
         parser.error("Provide --checkpoint, --checkpoint-sha256 and --metadata-sha256.")
-    if args.factorial and args.checkpoint_sha256 != matrix["checkpoint_contract"]["sha256"]:
+    if use_factorial and args.checkpoint_sha256 != matrix["checkpoint_contract"]["sha256"]:
         parser.error("Checkpoint SHA-256 must match the pinned Dog Trot factorial checkpoint.")
     context = validate_checkpoint(
         args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,

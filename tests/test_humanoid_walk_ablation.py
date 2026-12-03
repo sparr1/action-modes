@@ -1,9 +1,10 @@
 import json
+from itertools import product
 
 import pytest
 
 from slurm.humanoid_walk_ablation import (
-    DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
+    DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
     expected_workload, main, validate_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
@@ -158,6 +159,47 @@ def test_dog_trot_factorial_selects_only_the_four_new_corners(checkpoint, capsys
 
     with pytest.raises(SystemExit, match="2"):
         main(["--task", "dog-trot", "--factorial", "--checkpoint-step", "500000", "--list-settings"])
+
+
+def test_dog_trot_factorial_grid_selects_only_missing_settings(checkpoint, capsys):
+    saved = set(product((2, 8), (4, 16), (1, 4))) | {(4, 16, 4), (8, 8, 4), (8, 16, 2)}
+    missing = sorted(set(product((2, 4, 8), (4, 8, 16), (1, 2, 4))) - saved)
+    expected = {f"j{j}-c{c}-a{a}": (j, c, a) for j, c, a in missing}
+    assert len(expected) == 16
+    matrix = load_preset_matrix(DOG_TROT_FACTORIAL_GRID_MATRIX)
+    corners = load_preset_matrix(DOG_TROT_FACTORIAL_MATRIX)
+    assert matrix["source_run"] == corners["source_run"]
+    assert matrix["checkpoint_contract"] == corners["checkpoint_contract"]
+    assert matrix["shared_alg_params"] == corners["shared_alg_params"]
+    launch_key = "default_presets"
+    assert {k: v for k, v in matrix["evaluation"].items() if k != launch_key} == {
+        k: v for k, v in corners["evaluation"].items() if k != launch_key
+    }
+    main(["--task", "dog-trot", "--factorial-grid", "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(expected)
+
+    weight, weight_hash, _ = checkpoint
+    metadata_path = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(metadata_path.read_text())
+    metadata["trial_run_params"]["name"] = "ambi_posttanh_outer_adapt_dog_trot"
+    metadata["experiment_params"]["env_params"]["task"] = "dog-trot"
+    metadata_path.write_text(json.dumps(metadata))
+    context = validate_checkpoint(weight, weight_hash, _file_digest(metadata_path), task="dog-trot")
+    for setting, (rounds, critic, actor) in expected.items():
+        resolved = resolve_preset(
+            DOG_TROT_FACTORIAL_GRID_MATRIX, f"ablation/{setting}", matrix=matrix, checkpoint_context=context,
+        )
+        params = resolved["algorithm_config"]["alg_params"]
+        assert expected_workload(params) == {
+            "inner_rounds": rounds,
+            "inner_model_steps": rounds * 128 * 3,
+            "inner_critic_optimizer_steps": rounds * critic,
+            "inner_actor_optimizer_steps": rounds * actor,
+            "inner_cuda_graph_used": 1,
+            "inner_compile_fallback": 0,
+        }
+    with pytest.raises(SystemExit, match="2"):
+        main(["--task", "dog-trot", "--factorial-grid", "--checkpoint-step", "500000", "--list-settings"])
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])

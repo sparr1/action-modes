@@ -25,6 +25,11 @@ for the J2/J8, C4/C16, A1/A4 factorial. The other four combinations come from
 the completed one-axis sweeps. The factorial matrix pins the 1M checkpoint and
 retains the original horizon, rollout count, seeds and episode protocol.
 
+Use `--factorial-grid` for the 16 unevaluated cells of the expanded 1M Dog Trot
+grid with J2/J4/J8, C4/C8/C16 and A1/A2/A4. The other 11 cells come from the
+original factorial and one-axis sweeps. The expanded matrix pins the same
+checkpoint, rollout budget and ten-episode evaluation.
+
 The prior and inner SAC each receive their own environment initialized with
 the same seed. Episode indices (0–9 in artifacts, 1–10 in plots) identify the
 paired observations; hashes of the initial observations must agree before

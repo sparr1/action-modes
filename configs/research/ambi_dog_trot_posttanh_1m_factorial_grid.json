@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "source_run": "rwgao_b-brown-university/ambi/409d693629b04b6393ee277443e02a86",
+  "description": "The 16 unevaluated cells of the expanded J/C/A grid at the frozen 1M-decision Dog Trot seed-55 checkpoint.",
+  "checkpoint_contract": {
+    "step": 1000000,
+    "sha256": "8bc2ac8e1ec7da7bd95c192d389c876465e8748a2a784d3ff1264bd8c96645ef"
+  },
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/j2-c4-a2",
+      "ablation/j2-c8-a1",
+      "ablation/j2-c8-a2",
+      "ablation/j2-c8-a4",
+      "ablation/j2-c16-a2",
+      "ablation/j4-c4-a1",
+      "ablation/j4-c4-a2",
+      "ablation/j4-c4-a4",
+      "ablation/j4-c8-a1",
+      "ablation/j4-c8-a2",
+      "ablation/j4-c8-a4",
+      "ablation/j4-c16-a1",
+      "ablation/j4-c16-a2",
+      "ablation/j8-c4-a2",
+      "ablation/j8-c8-a1",
+      "ablation/j8-c8-a2"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "j8",
+      "variants": {
+        "j8": {"description": "Previously evaluated reference J8/H3/C16/A4."},
+        "j2-c4-a2": {"alg_params": {"inner_rounds": 2, "inner_critic_updates_per_round": 4, "inner_actor_updates_per_round": 2}},
+        "j2-c8-a1": {"alg_params": {"inner_rounds": 2, "inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 1}},
+        "j2-c8-a2": {"alg_params": {"inner_rounds": 2, "inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 2}},
+        "j2-c8-a4": {"alg_params": {"inner_rounds": 2, "inner_critic_updates_per_round": 8}},
+        "j2-c16-a2": {"alg_params": {"inner_rounds": 2, "inner_actor_updates_per_round": 2}},
+        "j4-c4-a1": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 4, "inner_actor_updates_per_round": 1}},
+        "j4-c4-a2": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 4, "inner_actor_updates_per_round": 2}},
+        "j4-c4-a4": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 4}},
+        "j4-c8-a1": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 1}},
+        "j4-c8-a2": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 2}},
+        "j4-c8-a4": {"alg_params": {"inner_rounds": 4, "inner_critic_updates_per_round": 8}},
+        "j4-c16-a1": {"alg_params": {"inner_rounds": 4, "inner_actor_updates_per_round": 1}},
+        "j4-c16-a2": {"alg_params": {"inner_rounds": 4, "inner_actor_updates_per_round": 2}},
+        "j8-c4-a2": {"alg_params": {"inner_critic_updates_per_round": 4, "inner_actor_updates_per_round": 2}},
+        "j8-c8-a1": {"alg_params": {"inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 1}},
+        "j8-c8-a2": {"alg_params": {"inner_critic_updates_per_round": 8, "inner_actor_updates_per_round": 2}}
+      }
+    }
+  }
+}
