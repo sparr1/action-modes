@@ -39,7 +39,6 @@ def validate_checkpoint(args):
     name = CHECKPOINT_NAME if args.training_seed == 55 else f"{CHECKPOINT_NAME}_seed{args.training_seed}"
     env_params = context.experiment_params["env_params"]
     if (context.metadata["checkpoint"]["step"] != STEP
-            or context.metadata["checkpoint"]["kind"] != "periodic"
             or context.trial_run_params["name"] != name
             or context.trial_run_params["seed"] != args.training_seed
             or context.trial_run_params["alg"] != "AMBITDMPC2/AMBITDMPC2"

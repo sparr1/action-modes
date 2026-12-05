@@ -12,18 +12,16 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from slurm.ambi_actor_taper_replication import (
+    BACKEND, CONTROLLER_SEED, ENVIRONMENT_SEEDS, GPU, MATRIX, RUN_IDS, SETTINGS, SOURCE_PROJECT, STEP,
+)
 from utils.ambi_benchmark import solver_seed
 from utils.eval_series import _atomic_json, _file_digest
 from utils.evaluation_episodes import validate_paired_starts
 
 
-MATRIX = ROOT / "configs/research/ambi_humanoid_walk_actor_taper_replication.json"
-TRAINING_SEEDS = (55, 56, 57)
-ENVIRONMENT_SEEDS = tuple(range(601, 621))
-CONTROLLER_SEED = 55
-CHECKPOINT_STEP = 1_000_000
+TRAINING_SEEDS = tuple(RUN_IDS)
 EPISODE_LENGTH = 500
-SETTINGS = ("a1/uniform", "a1/taper", "a4/uniform", "a4/taper", "a4/discount")
 CONTRASTS = (
     "a4_taper_minus_uniform",
     "a1_taper_minus_uniform",
@@ -50,10 +48,12 @@ def _checkpoint_rows(root):
     if len(rows) != len(TRAINING_SEEDS) or set(checkpoints) != set(TRAINING_SEEDS):
         raise ValueError("Checkpoint inventory must contain one row per training seed.")
     for row in checkpoints.values():
-        if (not Path(row["checkpoint"]).is_absolute()
+        checkpoint = Path(row["checkpoint"])
+        if (not checkpoint.is_absolute()
                 or not _valid_digest(row["checkpoint_sha256"])
                 or not _valid_digest(row["metadata_sha256"])):
             raise ValueError(f"Invalid checkpoint provenance for training seed {row['training_seed']}.")
+        row["checkpoint"] = str(checkpoint.resolve())
     if len({row["checkpoint_sha256"] for row in checkpoints.values()}) != len(checkpoints):
         raise ValueError("Training seeds must use distinct checkpoint weights.")
     return checkpoints
@@ -77,31 +77,28 @@ def _read_result(root, training_seed, setting, checkpoint, matrix_digest):
     common = {
         **{field: checkpoint[field] for field in ("checkpoint", "checkpoint_sha256", "metadata_sha256")},
         "training_seed": training_seed,
+        "checkpoint_step": STEP,
+        "source_run": SOURCE_PROJECT + RUN_IDS[training_seed],
         "setting": setting,
         "matrix_sha256": matrix_digest,
     }
     _require_fields(receipt, {
         **common,
-        "checkpoint_step": CHECKPOINT_STEP,
-        "gpu": "NVIDIA L40S",
+        "gpu": GPU,
         "smoke": False,
         "episodes": count,
         "decisions": total_decisions,
     }, directory)
     _require_fields(receipt["workload"], workload, directory)
-    source_run = receipt.get("source_run")
-    if not source_run or not isinstance(source_run, str):
-        raise ValueError(f"{directory}: missing training run provenance.")
     _require_fields(payload, {
         **common,
-        "source_run": source_run,
         "deterministic_execution": True,
         "frozen_outer_learning": True,
     }, directory)
     _require_fields(result, {
         "selector": setting,
         "execution_action": "mean",
-        "execution_backend": "frozen_mean_cuda_graph_v1",
+        "execution_backend": BACKEND,
         "graph_replays": total_decisions,
         "outer_state_unchanged": True,
         "controller_seed": CONTROLLER_SEED,
@@ -160,7 +157,6 @@ def _summarize_training_seed(root, training_seed, checkpoint, matrix_digest):
         receipts[setting], arms[setting] = _read_result(root, training_seed, setting, checkpoint, matrix_digest)
     first = SETTINGS[0]
     for setting in SETTINGS[1:]:
-        _require_fields(receipts[setting], {"source_run": receipts[first]["source_run"]}, setting)
         validate_paired_starts(list(arms[first].values()), list(arms[setting].values()))
     episodes = []
     for seed in ENVIRONMENT_SEEDS:
@@ -202,11 +198,9 @@ def summarize(root):
     matrix_digest = _file_digest(MATRIX)
     seeds = [_summarize_training_seed(root, seed, checkpoints[seed], matrix_digest)
              for seed in TRAINING_SEEDS]
-    if len({row["source_run"] for row in seeds}) != len(seeds):
-        raise ValueError("Expected separate training runs for all three training seeds.")
     report = {
         "schema_version": 1,
-        "checkpoint_step": CHECKPOINT_STEP,
+        "checkpoint_step": STEP,
         "matrix_sha256": matrix_digest,
         "primary_contrast": "a4_taper_minus_uniform",
         "training_replications": len(seeds),
