@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Frozen Humanoid Walk depth-weighting replication at one million decisions with two actor-update budgets and independent paired episode seeds.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_operator": "sac",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 1,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_batch_size": 256,
+    "inner_replay_capacity": 3072
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "independent_seeds",
+    "seeds": [601, 602, 603, 604, 605, 606, 607, 608, 609, 610,
+              611, 612, 613, 614, 615, 616, 617, 618, 619, 620]
+  },
+  "comparisons": {
+    "a1": {
+      "reference": "uniform",
+      "variants": {
+        "uniform": {"alg_params": {"inner_actor_updates_per_round": 1, "inner_actor_depth_weighting": "uniform"}},
+        "taper": {"alg_params": {"inner_actor_updates_per_round": 1, "inner_actor_depth_weighting": "taper"}}
+      }
+    },
+    "a4": {
+      "reference": "uniform",
+      "variants": {
+        "uniform": {"alg_params": {"inner_actor_updates_per_round": 4, "inner_actor_depth_weighting": "uniform"}},
+        "taper": {"alg_params": {"inner_actor_updates_per_round": 4, "inner_actor_depth_weighting": "taper"}},
+        "discount": {"alg_params": {"inner_actor_updates_per_round": 4, "inner_actor_depth_weighting": "discount"}}
+      }
+    }
+  }
+}

@@ -201,6 +201,19 @@ def test_streams_restart_at_each_checkpoint_and_repeat_reproducibly(fake_runtime
         assert [ep["initial_observation_sha256"] for ep in a["episodes"]] == [ep["initial_observation_sha256"] for ep in b["episodes"]]
 
 
+def test_independent_episode_starts_are_hashed_for_pairing(fake_runtime, tmp_path):
+    matrix = ROOT / "configs/research/ambi_checkpoint_graph_eval.json"
+    seeds = [601, 602]
+    bundle, _ = run_matrix(fake_runtime, tmp_path, matrix=matrix, bundle=True, seeds=seeds)
+    prior, graph = (result["episodes"] for result in bundle["results"])
+    validate_paired_starts(prior, graph)
+    assert [episode["seed"] for episode in graph] == seeds
+    assert [episode["solver_seed"] for episode in graph] == [
+        benchmark.solver_seed(55, "episode", seed) for seed in seeds
+    ]
+    assert len({episode["initial_observation_sha256"] for episode in graph}) == len(seeds)
+
+
 def test_native_inner_solver_also_advances_across_episodes(fake_runtime, tmp_path):
     matrix = load_preset_matrix(MATRIX)
     matrix["comparisons"]["controller"]["variants"]["graph"]["evaluation"]["execution_backend"] = "native"

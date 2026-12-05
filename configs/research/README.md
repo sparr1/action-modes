@@ -101,6 +101,17 @@ prior to the real episode cutoff. It measures native Adam and norm-matched
 SGD perturbations for uniform, discount-only, and tapered weights. These
 mean-action results describe the specified state bank and deployed action rule.
 
+`ambi_humanoid_walk_actor_taper_replication.json` fixes J1/H3/N128/C16/B256
+and compares uniform and tapered actor losses at A1 and A4. An A4
+discount-only arm separates discounting from the triangular factor. Evaluate
+the three seed-55/56/57 post-tanh Humanoid Walk checkpoints at 1M training
+decisions on 20 independently seeded, paired 500-decision episodes per arm.
+Environment seeds are 601–620. The base controller seed is 55, with a separate
+solver seed derived from each environment seed. The primary contrast is A4
+taper minus A4 uniform, averaged equally across checkpoints. The A4 minus A1
+difference of taper effects measures how the result depends on the actor
+update budget. The summary retains per-seed contrasts and episode differences.
+
 The frozen evaluator supports finite-horizon inner SAC and transition-based
 update counts. It rejects `inner_outer_replay_fraction > 0` because these model
 snapshots do not include real replay. Test replay mixing through a populated

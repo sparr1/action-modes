@@ -910,12 +910,12 @@ def evaluate_preset(
                 )
             if sampling is not None:
                 observation = first_observation if chain_episode_index == 0 else env.reset()[0]
-                array = np.ascontiguousarray(observation)
-                header = json.dumps({"shape": array.shape, "dtype": str(array.dtype)}, sort_keys=True).encode()
-                episode_spec["initial_observation_sha256"] = hashlib.sha256(header + array.tobytes()).hexdigest()
             else:
                 _seed_spaces(env, seed)
                 observation, _ = env.reset(seed=seed)
+            array = np.ascontiguousarray(observation)
+            header = json.dumps({"shape": array.shape, "dtype": str(array.dtype)}, sort_keys=True).encode()
+            episode_spec["initial_observation_sha256"] = hashlib.sha256(header + array.tobytes()).hexdigest()
             if graph_evaluation:
                 from RL.tdmpc2_core.frozen_graph import FrozenGraphController
                 if graph_controller is None:
