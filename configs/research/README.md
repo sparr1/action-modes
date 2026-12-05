@@ -89,6 +89,18 @@ reward-Q gradients, differentiable model gradients, and paired real-simulator
 action interventions at common states across backbones. It supports the
 auxiliary SAC-return critic and complements full-episode refinement evaluation.
 
+`ambi_humanoid_walk_actor_taper.json` pairs uniform and triangular-discount
+actor replay weights at J1 and J8 on the seed-55 post-tanh Humanoid Walk
+checkpoints at 400k and 1M. It runs ten consecutive mean-action episodes from
+environment seed 1055 with controller seed 55. All four settings collect H3,
+N128 and use C16/A4 per round. The launcher records actual work and the
+summary compares per-episode returns after verifying identical start hashes.
+`evaluate_ambi_actor_taper.py` separately forks one actor update at each saved
+prior-trajectory state. It executes one mean action, then follows the frozen
+prior to the real episode cutoff. It measures native Adam and norm-matched
+SGD perturbations for uniform, discount-only, and tapered weights. These
+mean-action results describe the specified state bank and deployed action rule.
+
 The frozen evaluator supports finite-horizon inner SAC and transition-based
 update counts. It rejects `inner_outer_replay_fraction > 0` because these model
 snapshots do not include real replay. Test replay mixing through a populated

@@ -11,6 +11,7 @@ from RL.AMBITDMPC2 import AMBITDMPC2
 from RL.tdmpc2_core import MODEL_SIZE
 from RL.tdmpc2_core.common.q_representation import QRepresentation
 from RL.tdmpc2_core.common.soft_world_model import SoftWorldModel
+from RL.tdmpc2_core.inner_improvement import actor_depth_weights
 from utils.ambi_research import load_preset_matrix, resolve_preset
 
 
@@ -131,6 +132,100 @@ def _assert_finite_metrics(metrics):
             assert torch.isfinite(value).all()
         elif isinstance(value, (int, float)):
             assert math.isfinite(float(value))
+
+
+@pytest.mark.parametrize("mode", ["discount", "taper"])
+def test_actor_depth_weight_matches_literal_loss_and_gradient(mode):
+    model = _tiny_model(
+        inner_actor_depth_weighting=mode, inner_rollout_horizon=3,
+        train_unroll_horizon=3, inner_replay_capacity=18,
+    )
+    try:
+        engine = model.agent.inner_engine
+        with engine.rng.fork("initialization"):
+            engine._prepare_workspace(t0=True)
+        z = torch.linspace(-1, 1, 3 * model.cfg.latent_dim).reshape(3, -1)
+        noise = torch.linspace(-1, 1, 3).reshape(3, 1)
+        pair = torch.tensor([0, 1])
+        alpha = torch.tensor(0.17)
+        scale = torch.tensor(3.0)
+        discount = model.agent.discount
+        expected_weight = torch.tensor([1.0, discount, discount ** 2])
+        if mode == "taper":
+            expected_weight *= torch.tensor([1.0, 2.0 / 3, 1.0 / 3])
+        expected_weight = (expected_weight / expected_weight.mean()).unsqueeze(1)
+        weight = torch.tensor(actor_depth_weights(3, discount, mode))
+        torch.testing.assert_close(weight, expected_weight.squeeze(1))
+        assert actor_depth_weights(1, discount, mode) == (1.0,)
+
+        outputs = engine._scaled_sac_actor_kernel(
+            z, alpha, scale, noise, pair, True, actor_depth_weights=weight,
+        )
+        actual_gradients = torch.autograd.grad(outputs[2], engine.state.actor_params)
+        action, info = engine.model.pi(
+            z, policy=engine.state.actor, noise=noise, **engine._inner_policy_kwargs()
+        )
+        q_all = engine.model.Q(
+            z, action, qs=engine.state.critic, detach=True, reduction="all"
+        )
+        q = engine.model.q_backend.reduce(
+            q_all, engine.cfg.inner_q_actor_reduction,
+            pair_indices=pair, trusted_pair_indices=True,
+        )
+        expected = (expected_weight * (alpha * info["log_prob"] - q / scale)).mean()
+        expected_gradients = torch.autograd.grad(expected, engine.state.actor_params)
+        torch.testing.assert_close(outputs[2], expected)
+        for actual, target in zip(actual_gradients, expected_gradients):
+            torch.testing.assert_close(actual, target)
+    finally:
+        model.env.close()
+
+
+def test_weighted_actor_uses_depth_of_each_sampled_row_across_rounds(monkeypatch):
+    model = _tiny_component_model(
+        inner_actor_depth_weighting="taper",
+        inner_rollout_horizon=3,
+        train_unroll_horizon=3,
+        inner_replay_capacity=18,
+        inner_actor_updates_per_round=1,
+        inner_critic_updates_per_round=1,
+    )
+    try:
+        engine = model.agent.inner_engine
+        original_sample = engine._sample_batch
+        actor_region = engine._compile_regions["actor"]
+        original_actor = actor_region.eager
+        sampled_ids = []
+        replay_sizes = []
+
+        def record_sample(*args, **kwargs):
+            batch = original_sample(*args, **kwargs)
+            if kwargs.get("include_actor_depth", False):
+                sampled_ids.append(batch["sample_ids"].clone())
+                replay_sizes.append(engine.state.replay.size)
+            else:
+                assert "sample_ids" not in batch
+            return batch
+
+        def check_actor(*args, actor_depth_weights, **kwargs):
+            ids = sampled_ids[-1].tolist()
+            weights = engine._actor_weight_by_depth
+            expected = torch.stack([weights[transition_id % 6 // 2] for transition_id in ids])
+            torch.testing.assert_close(actor_depth_weights, expected)
+            return original_actor(*args, actor_depth_weights=actor_depth_weights, **kwargs)
+
+        monkeypatch.setattr(engine, "_sample_batch", record_sample)
+        monkeypatch.setattr(actor_region, "eager", check_actor)
+        model.agent.act(torch.zeros(3), collect_diagnostics=False)
+        assert len(sampled_ids) == 3
+        assert replay_sizes == [6, 12, 18]
+    finally:
+        model.env.close()
+
+
+def test_weighted_actor_rejects_non_dense_collection():
+    with pytest.raises(ValueError, match="actor_depth_weighting.*episodic=False"):
+        _build_cfg(**_tiny_params(inner_actor_depth_weighting="taper", episodic=True))
 
 
 def test_reference_defaults_resolve_tdmpc2_size_five_distributional_critic():

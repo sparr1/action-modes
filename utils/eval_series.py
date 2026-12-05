@@ -202,6 +202,9 @@ def _planner_display_label(planner, *, compact=False):
             parts.append(("s" if compact else "interval") + number(interval))
         if settings.get("inner_component_update_schedule"):
             parts.append("split")
+        depth_weighting = settings.get("inner_actor_depth_weighting", "uniform")
+        if depth_weighting != "uniform":
+            parts.append(f"actor depth {depth_weighting}")
         rate = settings.get("inner_actor_lr")
         if rate is not None and (not compact or rate != 5e-5):
             parts.append("aLR" + number(rate))

@@ -20,7 +20,8 @@ ENTROPIES = ("tdmpc2_scaled", "squashed")
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires scheduled CUDA GPU.")
 
 
-def make_agent(entropy="squashed", scope="action", update="per_action", *, device="cpu", compiled=False):
+def make_agent(entropy="squashed", scope="action", update="per_action", *, device="cpu",
+               compiled=False, depth_weighting="uniform"):
     params = _tiny_params(
         compile=compiled, compile_strict=compiled, critic_ensemble_backend="vmap",
         # Keep production representation and RNG branches. Only widths and
@@ -35,6 +36,7 @@ def make_agent(entropy="squashed", scope="action", update="per_action", *, devic
         log_std_mapping="tdmpc2_tanh", inner_log_std_mapping="tdmpc2_tanh",
         sac_actor_loss_scale_mode="tdmpc2_percentile_range", sac_actor_loss_scale_tau=.25,
         inner_actor_loss_scale_scope=scope, inner_actor_loss_scale_update=update,
+        inner_actor_depth_weighting=depth_weighting,
         outer_critic_target="reward_only", inner_sac_critic_target="reward_only",
         ent_coef=.0001, inner_temperature_mode="inherit_outer", aux_return_mode="off",
         inner_rounds=1, inner_rollouts_per_round=4, inner_batch_size=4,

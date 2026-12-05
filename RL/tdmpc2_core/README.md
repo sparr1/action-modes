@@ -1232,6 +1232,22 @@ isolate the actor from this change. At `p=1`, the critic learns entirely from
 real data while the actor continues to improve on imagined states; finite
 horizon boundary rows then supply no direct critic loss.
 
+### Actor replay depth weighting
+
+For fresh, action-local single-policy SAC with complete continuing-task
+imagined rollouts, `inner_actor_depth_weighting` controls how strongly an
+imagined state contributes to the actor update. With zero-based imagined
+depth `k` and rollout horizon `H`, `uniform` is the default, `discount` uses
+`discount ** k`, and `taper` uses `discount ** k * (1 - k / H)`. The discount
+is the agent's effective return discount. Each set of multipliers is divided
+by its fixed mean across the `H` depths.
+
+Each multiplier applies to the full per-state actor loss, including entropy
+and any configured prior KL, after the usual Q-only scale. Replay sampling,
+critic losses, and temperature losses use their ordinary rules. Complete
+horizon-major rounds encode depth in the replay sample IDs, including after a
+ring wrap. The same actor loss runs in eager and whole-inner-graph evaluation.
+
 ### Optional Retrace targets for inner SAC
 
 `inner_sac_return_estimator="retrace"` replaces the inner critic's one-step

@@ -374,6 +374,7 @@ def scientific_trial_parameters(
                     ("inner_critic_loss_coef", 1.0),
                     ("inner_actor_loss_scale_update", "per_action"),
                     ("inner_actor_loss_scale_scope", "action"),
+                    ("inner_actor_depth_weighting", "uniform"),
                     ("inner_critic_target_initialization", "online"),
                 ):
                     value = algorithm.get(field, default)

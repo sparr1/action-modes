@@ -120,6 +120,7 @@ _AMBI_DEFAULTS = {
     # TD-AMBI recipe updates its local copy from each actor minibatch instead.
     "inner_actor_loss_scale_update": "per_action",
     "inner_actor_loss_scale_scope": "action",
+    "inner_actor_depth_weighting": "uniform",
     # Optional behavior-policy regularizer from the outer actor to the replayed
     # action-generating policy. ``none`` preserves the historical runtime and
     # replay schema; active schedules require stochastic inner SAC execution.
@@ -488,6 +489,37 @@ def _normalize_choice(value, key, choices):
     if value not in choices:
         raise ValueError(f"{key} must be one of {sorted(choices)}, got {value!r}.")
     return value
+
+
+def _validate_actor_depth_weighting_config(cfg):
+    mode = cfg.inner_actor_depth_weighting = _normalize_choice(
+        cfg.inner_actor_depth_weighting, "inner_actor_depth_weighting",
+        {"uniform", "discount", "taper"},
+    )
+    if mode == "uniform":
+        return
+    # Monotone replay IDs encode rollout depth only for complete, fixed-size,
+    # horizon-major collection rounds into freshly initialized replay.
+    requirements = {
+        "inner_operator": "sac",
+        "inner_update_timing": "round",
+        "inner_sac_return_estimator": "one_step",
+        "inner_explorer_mode": "none",
+        "inner_replay_scope": "action",
+        "inner_actor_adaptation": "clone",
+        "critic_value_mode": "single",
+        "aux_return_mode": "off",
+        "episodic": False,
+    }
+    for key, expected in requirements.items():
+        if getattr(cfg, key) != expected:
+            raise ValueError(
+                f"inner_actor_depth_weighting={mode!r} requires {key}={expected!r}."
+            )
+    if cfg.inner_rollouts_per_round <= 0 or cfg.inner_actor_updates_per_action <= 0:
+        raise ValueError(
+            f"inner_actor_depth_weighting={mode!r} requires positive rollout and actor-update budgets."
+        )
 
 
 def _validate_horizon_conditioning_config(cfg):
@@ -3153,6 +3185,7 @@ class AMBITDMPC2(TDMPC2Baseline):
                     + ". Alternatively, set sac_actor_loss_scale_mode='none'."
                 )
 
+        _validate_actor_depth_weighting_config(cfg)
         _validate_retrace_config(cfg)
         _validate_horizon_conditioning_config(cfg)
         if cfg.outer_actor_objective == "boom":

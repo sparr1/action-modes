@@ -51,6 +51,20 @@ def test_graph_rng_has_distinct_curve_identity():
     assert graph["settings"]["evaluation_execution_backend"] == PROTOCOL
 
 
+def test_active_actor_depth_weighting_has_distinct_planner_identity():
+    config = {"inner_operator": "sac", "inner_rounds": 8}
+    result = {"execution_backend": PROTOCOL}
+    algorithm = "AMBITDMPC2/AMBITDMPC2"
+    default = planner_identity(config, result, algorithm, "tanh_mean")
+    explicit = {**config, "inner_actor_depth_weighting": "uniform"}
+    assert default == planner_identity(explicit, result, algorithm, "tanh_mean")
+    for mode in ("discount", "taper"):
+        weighted = {**config, "inner_actor_depth_weighting": mode}
+        identity = planner_identity(weighted, result, algorithm, "tanh_mean")
+        assert identity["settings"]["inner_actor_depth_weighting"] == mode
+        assert identity != default
+
+
 @pytest.mark.parametrize("saved_execution", ["policy_sample", "mean"])
 def test_frozen_graph_accepts_saved_execution_without_changing_training_gate(saved_execution):
     engine = SimpleNamespace(
@@ -103,10 +117,13 @@ def test_evaluator_rejects_graph_protocol_changes_before_model_load(tmp_path, ba
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires scheduled CUDA GPU")
-@pytest.mark.parametrize("saved_execution", ["policy_sample", "mean"])
-def test_cuda_mean_graph_matches_control_and_resets_episode_rng(saved_execution):
+@pytest.mark.parametrize("saved_execution,depth_weighting", [
+    ("policy_sample", "uniform"), ("mean", "uniform"), ("mean", "taper"),
+])
+def test_cuda_mean_graph_matches_control_and_resets_episode_rng(saved_execution, depth_weighting):
     torch.set_float32_matmul_precision("high")
-    agents = [make_agent("squashed", "action", "per_update", device="cuda", compiled=True) for _ in range(2)]
+    agents = [make_agent("squashed", "action", "per_update", device="cuda", compiled=True,
+                         depth_weighting=depth_weighting) for _ in range(2)]
     agents[1].load(deepcopy(agents[0].checkpoint_state()))
     for agent in agents:
         agent.cfg.inner_execution_action = saved_execution

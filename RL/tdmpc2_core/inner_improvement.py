@@ -70,6 +70,20 @@ _INNER_LOG_ALPHA_FLOOR = math.log(_INNER_ALPHA_FLOOR)
 _PARAMETER_NOISE_FUNCTIONAL_CHUNK_SIZE = 8
 
 
+def actor_depth_weights(horizon, discount, mode):
+    """Return the per-depth actor loss multipliers with mean one."""
+    if mode == "uniform":
+        return (1.0,) * horizon
+    if mode not in {"discount", "taper"}:
+        raise ValueError(f"Unknown actor depth weighting: {mode!r}.")
+    weights = tuple(discount ** depth for depth in range(horizon))
+    if mode == "taper":
+        weights = tuple(weight * (1.0 - depth / horizon)
+                        for depth, weight in enumerate(weights))
+    mean_weight = sum(weights) / horizon
+    return tuple(weight / mean_weight for weight in weights)
+
+
 @torch.no_grad()
 def polyak_update(source, target, tau):
     tau = float(tau)
@@ -162,6 +176,16 @@ class InnerImprovementEngine(RetraceInnerMixin):
         self.cfg = agent.cfg
         self.model = agent.model
         self.device = agent.device
+        depth_weighting = getattr(self.cfg, "inner_actor_depth_weighting", "uniform")
+        self._actor_weight_by_depth = (
+            None if depth_weighting == "uniform" else torch.tensor(
+                actor_depth_weights(
+                    int(self.cfg.inner_rollout_horizon), float(agent.discount), depth_weighting,
+                ),
+                dtype=torch.float32,
+                device=self.device,
+            )
+        )
         self.rng = self._new_rng(self.cfg.seed)
         self.state = InnerWorkspace()
         # Action-scoped state is logically expired after every action, but its
@@ -3443,7 +3467,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
             "transition_count": count * horizon,
         }
 
-    def _sample_batch(self, indices=None):
+    def _sample_batch(self, indices=None, *, include_actor_depth=False):
         replacement = self.cfg.inner_replay_sampling == "with_replacement"
         kwargs = {
             "replacement": replacement,
@@ -3454,7 +3478,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
         try:
             batch = self.state.replay.sample(
                 self.cfg.inner_batch_size,
-                include_ids=self._collect_diagnostics,
+                include_ids=self._collect_diagnostics or include_actor_depth,
                 **kwargs,
             )
         except TypeError:
@@ -4223,6 +4247,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
         *,
         q_scale=None,
         remaining_horizon=None,
+        actor_depth_weights=None,
     ):
         """Pure SAC policy/loss region; optimizer mutation stays eager."""
         state, cfg = self.state, self.cfg
@@ -4342,6 +4367,8 @@ class InnerImprovementEngine(RetraceInnerMixin):
             actor_loss_values = actor_loss_values + float(
                 cfg.inner_outer_policy_kl_coef
             ) * kl
+        if actor_depth_weights is not None:
+            actor_loss_values = actor_loss_values * actor_depth_weights.reshape_as(actor_loss_values)
         return (
             info["log_prob"],
             info["entropy"],
@@ -4366,6 +4393,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
         update_actor,
         *,
         remaining_horizon=None,
+        actor_depth_weights=None,
     ):
         """SAC policy region with an explicit action-local Q scale."""
         return self._sac_actor_kernel(
@@ -4375,6 +4403,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
             pair_indices,
             update_actor,
             q_scale=actor_loss_scale,
+            actor_depth_weights=actor_depth_weights,
             **self._horizon_kwargs(remaining_horizon),
         )
 
@@ -4407,6 +4436,14 @@ class InnerImprovementEngine(RetraceInnerMixin):
                 "sac_actor_loss_scale_mode='none'."
             )
         batch_size = int(batch["z"].shape[0])
+        actor_kwargs = self._horizon_kwargs(batch.get("remaining_horizon"))
+        if update_actor and self._actor_weight_by_depth is not None:
+            # Dense collection appends N rows from each depth before the next
+            # depth. Monotone IDs preserve that ordering across ring wraps.
+            depth = (batch["sample_ids"] // int(cfg.inner_rollouts_per_round)) % int(
+                cfg.inner_rollout_horizon
+            )
+            actor_kwargs["actor_depth_weights"] = self._actor_weight_by_depth.index_select(0, depth)
         with self.rng.fork("gradient_policy") as generator:
             policy_noise = torch.randn(
                 (*batch["z"].shape[:-1], int(cfg.action_dim)),
@@ -4424,7 +4461,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
                     policy_noise,
                     pair_indices,
                     update_actor,
-                    **self._horizon_kwargs(batch.get("remaining_horizon")),
+                    **actor_kwargs,
                 )
             else:
                 actor_outputs = self._compile_regions["actor"](
@@ -4434,7 +4471,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
                     policy_noise,
                     pair_indices,
                     update_actor,
-                    **self._horizon_kwargs(batch.get("remaining_horizon")),
+                    **actor_kwargs,
                 )
             update_scale = (
                 scale_enabled
@@ -5400,7 +5437,9 @@ class InnerImprovementEngine(RetraceInnerMixin):
             do_actor = slot < actor_count
             do_temperature = slot < temperature_count and self._inner_entropy_enabled
             batch = self._sample_batch(
-                None if replay_indices is None else replay_indices[slot]
+                None if replay_indices is None else replay_indices[slot],
+                **({"include_actor_depth": True}
+                   if do_actor and self._actor_weight_by_depth is not None else {}),
             )
             alpha = self.alpha.detach().clone() if self._split_values else self.alpha.detach()
             slot_metrics = {}
