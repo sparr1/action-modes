@@ -38,10 +38,12 @@ and source run. All cells share environment and controller seed 55 and execute
 mean actions over ten consecutive full episodes.
 
 Use `--task humanoid-walk --walk-rollout-sweep --training-seed <seed>` for the
-N32/N64/N192 rollout sweep at J8/H3/C16/A4. The sweep uses the same pinned 1M
-checkpoints, 5,120-transition replay capacity and episode stream as the grid.
-The N128 cell comes from the grid. Sampling with replacement keeps the saved
-batch size of 256 when the first round supplies 96 or 192 transitions.
+N32/N64/N192/N256/N384/N512 rollout sweep at J8/H3/C16/A4. The sweep uses the
+same pinned 1M checkpoints and episode stream as the grid. The N128 cell comes
+from the grid. The original settings use 5,120 replay slots. N256, N384 and
+N512 share 12,288 slots to retain every rollout transition through all eight
+rounds. Sampling with replacement keeps the saved batch size of 256 when the
+first round supplies 96 or 192 transitions.
 
 The prior and inner SAC each receive their own environment initialized with
 the same seed. Episode indices (0–9 in artifacts, 1–10 in plots) identify the

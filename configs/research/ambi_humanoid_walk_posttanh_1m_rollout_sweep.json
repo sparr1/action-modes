@@ -31,7 +31,10 @@
     "default_presets": [
       "ablation/n32",
       "ablation/n64",
-      "ablation/n192"
+      "ablation/n192",
+      "ablation/n256",
+      "ablation/n384",
+      "ablation/n512"
     ]
   },
   "comparisons": {
@@ -41,7 +44,10 @@
         "n32": {"alg_params": {"inner_rollouts_per_round": 32}},
         "n64": {"alg_params": {"inner_rollouts_per_round": 64}},
         "n128": {"description": "J8/H3/C16/A4 cell from the original Humanoid Walk factorial grid."},
-        "n192": {"alg_params": {"inner_rollouts_per_round": 192}}
+        "n192": {"alg_params": {"inner_rollouts_per_round": 192}},
+        "n256": {"alg_params": {"inner_rollouts_per_round": 256, "inner_replay_capacity": 12288}},
+        "n384": {"alg_params": {"inner_rollouts_per_round": 384, "inner_replay_capacity": 12288}},
+        "n512": {"alg_params": {"inner_rollouts_per_round": 512, "inner_replay_capacity": 12288}}
       }
     }
   }

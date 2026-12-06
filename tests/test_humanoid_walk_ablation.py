@@ -251,7 +251,7 @@ def test_humanoid_walk_factorial_grid_pins_seed_and_preserves_protocol(checkpoin
         }
 
 
-def test_humanoid_walk_rollout_sweep_changes_only_rollouts_and_reuses_n128(checkpoint, capsys):
+def test_humanoid_walk_rollout_sweep_preserves_reference_and_retains_all_rollouts(checkpoint, capsys):
     context = validate_checkpoint(*checkpoint)
     rollout = load_preset_matrix(WALK_ROLLOUT_SWEEP_MATRIX)
     grid = load_preset_matrix(WALK_FACTORIAL_GRID_MATRIX)
@@ -260,15 +260,16 @@ def test_humanoid_walk_rollout_sweep_changes_only_rollouts_and_reuses_n128(check
         k: v for k, v in grid["evaluation"].items() if k != "default_presets"
     }
     main(["--task", "humanoid-walk", "--walk-rollout-sweep", "--training-seed", "55", "--list-settings"])
-    assert capsys.readouterr().out.splitlines() == ["n32", "n64", "n192"]
+    assert capsys.readouterr().out.splitlines() == ["n32", "n64", "n192", "n256", "n384", "n512"]
     baseline = resolve_preset(
         WALK_FACTORIAL_GRID_MATRIX, "ablation/j8-c16-a4", matrix=grid, checkpoint_context=context,
     )["algorithm_config"]["alg_params"]
-    for n in (32, 64, 128, 192):
+    for n, capacity in ((32, 5120), (64, 5120), (128, 5120), (192, 5120),
+                        (256, 12288), (384, 12288), (512, 12288)):
         params = resolve_preset(
             WALK_ROLLOUT_SWEEP_MATRIX, f"ablation/n{n}", matrix=rollout, checkpoint_context=context,
         )["algorithm_config"]["alg_params"]
-        assert params == {**baseline, "inner_rollouts_per_round": n}
+        assert params == {**baseline, "inner_rollouts_per_round": n, "inner_replay_capacity": capacity}
         assert params["inner_replay_sampling"] == "with_replacement"
         assert params["inner_batch_size"] == 256
         assert expected_workload(params) == {
@@ -279,7 +280,7 @@ def test_humanoid_walk_rollout_sweep_changes_only_rollouts_and_reuses_n128(check
             "inner_cuda_graph_used": 1,
             "inner_compile_fallback": 0,
         }
-        assert 8 * n * 3 <= params["inner_replay_capacity"] == 5120
+        assert 8 * n * 3 <= capacity
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])

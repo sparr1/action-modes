@@ -139,7 +139,7 @@ def main(argv=None):
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
-    factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the three new 1M Humanoid Walk rollout settings.")
+    factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Checkpoint seed for the Humanoid Walk grid or rollout sweep.")
     parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
