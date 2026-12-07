@@ -4,9 +4,9 @@ from itertools import product
 import pytest
 
 from slurm.humanoid_walk_ablation import (
-    DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
+    DMC_POSTTANH_TASKS, DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
     WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_ROLLOUT_SWEEP_MATRIX,
-    expected_workload, main, validate_checkpoint, validate_result,
+    expected_workload, main, validate_checkpoint, validate_dmc_posttanh_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
 from utils.eval_series import _file_digest
@@ -88,6 +88,45 @@ def test_checkpoint_hash_must_match(checkpoint):
     weight, _, metadata_hash = checkpoint
     with pytest.raises(ValueError, match="SHA-256"):
         validate_checkpoint(weight, "0" * 64, metadata_hash)
+
+
+@pytest.mark.parametrize("task,seed", zip(DMC_POSTTANH_TASKS, (55, 56, 57, 55, 56, 57, 55)))
+def test_dmc_posttanh_sweep_preflight_uses_saved_task_seed_and_source(checkpoint, capsys, task, seed):
+    weight, weight_hash, _ = checkpoint
+    sidecar = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(sidecar.read_text())
+    run = metadata["trial_run_params"]
+    run["name"] = f"ambi_posttanh_outer_adapt_{task.replace('-', '_')}_seed{seed}_resume"
+    run["seed"] = seed
+    run["alg_params"].update({
+        "num_q": 5, "inner_execution_action": "policy_sample",
+        "inner_rounds": 8, "inner_rollout_horizon": 3, "inner_rollouts_per_round": 128,
+    })
+    metadata["experiment_params"]["env_params"]["task"] = task
+    sidecar.write_text(json.dumps(metadata))
+    sidecar_hash = _file_digest(sidecar)
+    source = f"entity/ambi/{task}-{seed}"
+    settings = ["j0", "j1", "j2", "j4", "j6", "j8", "j10", "j12",
+                "c0", "c4", "c8", "c12", "a1", "a2", "a6", "a8"]
+    args = ["--dmc-posttanh-sweep", "--task", task]
+    main([*args, "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == settings
+    main([
+        *args, "--preflight", "--training-seed", str(seed), "--source-run", source,
+        "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", sidecar_hash,
+    ])
+    assert json.loads(capsys.readouterr().out) == {
+        "checkpoint_step": 1_000_000, "settings": settings, "source_run": source,
+        "task": task, "training_seed": seed,
+    }
+    with pytest.raises(ValueError, match="SHA-256"):
+        validate_dmc_posttanh_checkpoint(weight, weight_hash, "0" * 64, task=task, training_seed=seed)
+    with pytest.raises(ValueError, match="post-tanh sampled"):
+        validate_dmc_posttanh_checkpoint(weight, weight_hash, sidecar_hash, task=task, training_seed=seed + 1)
+    run["alg_params"]["inner_execution_action"] = "mean"
+    sidecar.write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="post-tanh sampled"):
+        validate_dmc_posttanh_checkpoint(weight, weight_hash, _file_digest(sidecar), task=task, training_seed=seed)
 
 
 @pytest.mark.parametrize("step", [500_000, 1_000_000])

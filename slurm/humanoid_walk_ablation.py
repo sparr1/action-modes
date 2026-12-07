@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,10 +42,21 @@ WALK_GRID_CHECKPOINTS = {
 }
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
+DMC_POSTTANH_TASKS = (
+    "humanoid-walk", "humanoid-run", "humanoid-stand",
+    "dog-walk", "dog-trot", "dog-run", "dog-stand",
+)
 CAMPAIGNS = {
     "humanoid-walk": (MATRIX, "ambi_inner_entropy_posttanh_outer_adapt", (STEP,)),
     "dog-trot": (DOG_TROT_MATRIX, "ambi_posttanh_outer_adapt_dog_trot", (500_000, STEP)),
 }
+
+
+def _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256):
+    context = load_checkpoint_context(checkpoint)
+    if _file_digest(checkpoint) != checkpoint_sha256 or _file_digest(context.source) != metadata_sha256:
+        raise ValueError("Checkpoint or sidecar SHA-256 differs from the verified source.")
+    return context
 
 
 def validate_checkpoint(
@@ -57,9 +69,7 @@ def validate_checkpoint(
         if task != "humanoid-walk" or training_seed not in WALK_GRID_CHECKPOINTS:
             raise ValueError(f"Unsupported {task} training seed: {training_seed}.")
         run_name = f"{run_name}_seed{training_seed}"
-    context = load_checkpoint_context(checkpoint)
-    if _file_digest(checkpoint) != checkpoint_sha256 or _file_digest(context.source) != metadata_sha256:
-        raise ValueError("Checkpoint or sidecar SHA-256 differs from the verified source.")
+    context = _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256)
     run = context.trial_run_params
     env = context.experiment_params["env_params"]
     parameters = run["alg_params"]
@@ -70,6 +80,25 @@ def validate_checkpoint(
             or env.get("task") != task or env.get("obs", "state") != "state"
             or parameters.get("train_unroll_horizon") != 3):
         raise ValueError(f"Expected the seed-{training_seed} post-tanh sampled {task} state checkpoint at {step:,}.")
+    return context
+
+
+def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed):
+    context = _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256)
+    run = context.trial_run_params
+    env = context.experiment_params["env_params"]
+    parameters = run["alg_params"]
+    name = run.get("name", "")
+    if (context.metadata["checkpoint"]["step"] != STEP
+            or run.get("seed") != training_seed
+            or run["env"] != "DMControl-v0" or run["alg"] != "AMBITDMPC2/AMBITDMPC2"
+            or env.get("task") != task or env.get("obs", "state") != "state"
+            or "posttanh" not in name or "outer_adapt" not in name
+            or parameters.get("inner_execution_action") != "policy_sample"
+            or parameters.get("num_q") != 5 or parameters.get("train_unroll_horizon") != 3
+            or parameters.get("inner_rounds") != 8 or parameters.get("inner_rollout_horizon") != 3
+            or parameters.get("inner_rollouts_per_round") != 128):
+        raise ValueError(f"Expected the seed-{training_seed} post-tanh sampled {task} state checkpoint at {STEP:,}.")
     return context
 
 
@@ -133,14 +162,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-settings", action="store_true")
     parser.add_argument("--preflight", action="store_true", help="Verify checkpoint provenance without CUDA.")
-    parser.add_argument("--task", choices=CAMPAIGNS, default="humanoid-walk")
+    parser.add_argument("--task", choices=DMC_POSTTANH_TASKS, default="humanoid-walk")
     parser.add_argument("--checkpoint-step", type=int, default=STEP)
     factorial = parser.add_mutually_exclusive_group()
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
     factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
-    parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Checkpoint seed for the Humanoid Walk grid or rollout sweep.")
+    factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
+    parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
+    parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
     parser.add_argument("--setting")
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--checkpoint-sha256")
@@ -151,14 +182,22 @@ def main(argv=None):
     args = parser.parse_args(argv)
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
+    if args.task not in CAMPAIGNS and not args.dmc_posttanh_sweep:
+        parser.error(f"--task {args.task} requires --dmc-posttanh-sweep.")
+    if args.source_run is not None and not args.dmc_posttanh_sweep:
+        parser.error("--source-run requires --dmc-posttanh-sweep.")
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if walk_sweep:
+    if args.dmc_posttanh_sweep:
+        if args.checkpoint_step != STEP:
+            parser.error("The DMC post-tanh sweep requires the 1000000 checkpoint.")
+        matrix_path = MATRIX
+    elif walk_sweep:
         if args.task != "humanoid-walk" or args.checkpoint_step != STEP or args.training_seed is None:
             parser.error("Humanoid Walk sweeps require --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
         matrix_path = WALK_ROLLOUT_SWEEP_MATRIX if args.walk_rollout_sweep else WALK_FACTORIAL_GRID_MATRIX
     elif args.training_seed is not None:
-        parser.error("--training-seed requires --walk-factorial-grid or --walk-rollout-sweep.")
+        parser.error("--training-seed requires --walk-factorial-grid, --walk-rollout-sweep or --dmc-posttanh-sweep.")
     elif args.factorial_grid:
         matrix_path = DOG_TROT_FACTORIAL_GRID_MATRIX
     elif args.factorial:
@@ -170,6 +209,8 @@ def main(argv=None):
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
+        if args.dmc_posttanh_sweep:
+            settings = [setting for setting in settings if setting[0] in "jca"]
     if args.list_settings:
         print("\n".join(settings))
         return
@@ -179,7 +220,16 @@ def main(argv=None):
         parser.error("Checkpoint SHA-256 must match the pinned Dog Trot factorial checkpoint.")
     seed = 55
     seed_info = {}
-    if walk_sweep:
+    if args.dmc_posttanh_sweep:
+        if args.training_seed is None or not re.fullmatch(r"[\w-]+/[\w-]+/[\w-]+", args.source_run or ""):
+            parser.error("The DMC post-tanh sweep requires --training-seed and --source-run entity/project/run_id.")
+        seed = args.training_seed
+        source_run = args.source_run
+        seed_info = {"training_seed": seed, "task": args.task}
+        context = validate_dmc_posttanh_checkpoint(
+            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256, task=args.task, training_seed=seed,
+        )
+    elif walk_sweep:
         seed = args.training_seed
         source_run, weight_hash, sidecar_hash = WALK_GRID_CHECKPOINTS[seed]
         if (args.checkpoint_sha256, args.metadata_sha256) != (weight_hash, sidecar_hash):
@@ -187,10 +237,11 @@ def main(argv=None):
         seed_info["training_seed"] = seed
     else:
         source_run = matrix["source_run"]
-    context = validate_checkpoint(
-        args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
-        task=args.task, step=args.checkpoint_step, training_seed=seed,
-    )
+    if not args.dmc_posttanh_sweep:
+        context = validate_checkpoint(
+            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
+            task=args.task, step=args.checkpoint_step, training_seed=seed,
+        )
     if args.preflight:
         for setting in settings:
             resolve_preset(matrix_path, f"ablation/{setting}", matrix=matrix, checkpoint_context=context)

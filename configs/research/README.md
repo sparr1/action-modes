@@ -20,6 +20,13 @@ the verified weight and sidecar SHA-256 sums and a separate output directory
 per checkpoint and setting. `--preflight` verifies the checkpoint and lists
 the allowed settings before evaluation.
 
+Use `--dmc-posttanh-sweep --task <task> --training-seed <55|56|57>
+--source-run <entity/project/run_id>` to run those same 16 settings at the
+1M checkpoints for Humanoid Walk, Run and Stand, and Dog Walk, Trot, Run and
+Stand. Pass the checkpoint and both verified SHA-256 values, then select
+one setting per worker. The horizon stays at 3 and the rollouts per round
+stay at 128, with one shared J8/C16/A4 reference.
+
 Add `--factorial` to evaluate the four additional 1M Dog Trot combinations
 for the J2/J8, C4/C16, A1/A4 factorial. The other four combinations come from
 the completed one-axis sweeps. The factorial matrix pins the 1M checkpoint and
