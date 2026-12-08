@@ -143,6 +143,42 @@ The frozen-checkpoint matrix is
 tree so it cannot be confused with the independently trained branch and horizon
 comparisons.
 
+### Matched-decision Humanoid Walk refinement
+
+This ablation estimates the effect of four extra refinement rounds at a single
+decision on states visited by the J8 controller. It uses the frozen 1M
+Post-tanh sampled Humanoid Walk checkpoints for training seeds 55, 56 and 57.
+The capture worker runs ten consecutive J8 source episodes per checkpoint,
+with the environment and controller seeded once at 55. It saves exact
+simulator snapshots just before zero-indexed decisions 25, 75, 150, 250, 350
+and 450. The complete campaign contains 180 matched roots.
+
+At each root, two branches start from the same simulator snapshot and share
+the initial solve's random stream. The first decision executes either the J4
+or J8 actor mean. From the next decision, both branches use fresh J8 mean-action
+solves with the same continuation RNG initialized independently of the first
+solve. All solves use H3, N128, C16 and A4 with the frozen checkpoint's outer
+state. Each branch preserves the native 500-decision episode cutoff and
+records undiscounted return from the intervention through the end of the
+episode, plus returns over the first 25 and 50 decisions from the root.
+
+Stage one captures an episode bank. Stage two evaluates both branches for a
+single zero-indexed episode from that bank. Run from the repository root with
+the locked DMControl Python on a CUDA worker.
+
+```bash
+python -m slurm.humanoid_walk_matched_decision \
+  --stage capture --training-seed 55 --checkpoint /path/to/model \
+  --output /path/to/bank.json
+python -m slurm.humanoid_walk_matched_decision \
+  --stage branch --training-seed 55 --checkpoint /path/to/model \
+  --bank /path/to/bank.json --episode-index 0 --output /path/to/episode-0.json
+```
+
+Add `--smoke` to both stages for the short integration check. For analysis,
+compare J8 minus J4 within each matched root and account for the shared episode
+and training seed when aggregating.
+
 ### Critic-only LoRA-RL comparisons
 
 The [LoRA-RL implementation contract](../../RL/tdmpc2_core/README.md#critic-only-lora-rl)
