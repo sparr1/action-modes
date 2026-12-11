@@ -42,10 +42,8 @@ WALK_GRID_CHECKPOINTS = {
 }
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
-DMC_POSTTANH_TASKS = (
-    "humanoid-walk", "humanoid-run", "humanoid-stand",
-    "dog-walk", "dog-trot", "dog-run", "dog-stand",
-)
+HUMANOID_TASKS = ("humanoid-walk", "humanoid-run", "humanoid-stand")
+DMC_POSTTANH_TASKS = (*HUMANOID_TASKS, "dog-walk", "dog-trot", "dog-run", "dog-stand")
 CAMPAIGNS = {
     "humanoid-walk": (MATRIX, "ambi_inner_entropy_posttanh_outer_adapt", (STEP,)),
     "dog-trot": (DOG_TROT_MATRIX, "ambi_posttanh_outer_adapt_dog_trot", (500_000, STEP)),
@@ -170,6 +168,7 @@ def main(argv=None):
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
     factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
     factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
+    factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
     parser.add_argument("--setting")
@@ -182,13 +181,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
-    if args.task not in CAMPAIGNS and not args.dmc_posttanh_sweep:
-        parser.error(f"--task {args.task} requires --dmc-posttanh-sweep.")
-    if args.source_run is not None and not args.dmc_posttanh_sweep:
-        parser.error("--source-run requires --dmc-posttanh-sweep.")
+    dmc_sweep = args.dmc_posttanh_sweep or args.dmc_posttanh_horizon
+    if args.dmc_posttanh_horizon and args.task not in HUMANOID_TASKS:
+        parser.error("--dmc-posttanh-horizon requires a Humanoid task.")
+    if args.task not in CAMPAIGNS and not dmc_sweep:
+        parser.error(f"--task {args.task} requires a DMC post-tanh sweep.")
+    if args.source_run is not None and not dmc_sweep:
+        parser.error("--source-run requires a DMC post-tanh sweep.")
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if args.dmc_posttanh_sweep:
+    if dmc_sweep:
         if args.checkpoint_step != STEP:
             parser.error("The DMC post-tanh sweep requires the 1000000 checkpoint.")
         matrix_path = MATRIX
@@ -197,7 +199,7 @@ def main(argv=None):
             parser.error("Humanoid Walk sweeps require --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
         matrix_path = WALK_ROLLOUT_SWEEP_MATRIX if args.walk_rollout_sweep else WALK_FACTORIAL_GRID_MATRIX
     elif args.training_seed is not None:
-        parser.error("--training-seed requires --walk-factorial-grid, --walk-rollout-sweep or --dmc-posttanh-sweep.")
+        parser.error("--training-seed requires a Walk sweep or a DMC post-tanh sweep.")
     elif args.factorial_grid:
         matrix_path = DOG_TROT_FACTORIAL_GRID_MATRIX
     elif args.factorial:
@@ -205,7 +207,10 @@ def main(argv=None):
     else:
         matrix_path = CAMPAIGNS[args.task][0]
     matrix = load_preset_matrix(matrix_path)
-    if dog_factorial or walk_sweep:
+    if args.dmc_posttanh_horizon:
+        reference = matrix["comparisons"]["ablation"]["reference"]
+        settings = ["h1", reference, "h5"]
+    elif dog_factorial or walk_sweep:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
@@ -220,7 +225,7 @@ def main(argv=None):
         parser.error("Checkpoint SHA-256 must match the pinned Dog Trot factorial checkpoint.")
     seed = 55
     seed_info = {}
-    if args.dmc_posttanh_sweep:
+    if dmc_sweep:
         if args.training_seed is None or not re.fullmatch(r"[\w-]+/[\w-]+/[\w-]+", args.source_run or ""):
             parser.error("The DMC post-tanh sweep requires --training-seed and --source-run entity/project/run_id.")
         seed = args.training_seed
@@ -237,7 +242,7 @@ def main(argv=None):
         seed_info["training_seed"] = seed
     else:
         source_run = matrix["source_run"]
-    if not args.dmc_posttanh_sweep:
+    if not dmc_sweep:
         context = validate_checkpoint(
             args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
             task=args.task, step=args.checkpoint_step, training_seed=seed,

@@ -119,6 +119,18 @@ def test_dmc_posttanh_sweep_preflight_uses_saved_task_seed_and_source(checkpoint
         "checkpoint_step": 1_000_000, "settings": settings, "source_run": source,
         "task": task, "training_seed": seed,
     }
+    if task.startswith("humanoid-"):
+        horizon_args = ["--dmc-posttanh-horizon", "--task", task]
+        main([*horizon_args, "--list-settings"])
+        assert capsys.readouterr().out.splitlines() == ["h1", "j8", "h5"]
+        main([
+            *horizon_args, "--preflight", "--training-seed", str(seed), "--source-run", source,
+            "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", sidecar_hash,
+        ])
+        assert json.loads(capsys.readouterr().out)["settings"] == ["h1", "j8", "h5"]
+    else:
+        with pytest.raises(SystemExit, match="2"):
+            main(["--dmc-posttanh-horizon", "--task", task, "--list-settings"])
     with pytest.raises(ValueError, match="SHA-256"):
         validate_dmc_posttanh_checkpoint(weight, weight_hash, "0" * 64, task=task, training_seed=seed)
     with pytest.raises(ValueError, match="post-tanh sampled"):
