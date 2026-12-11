@@ -33,7 +33,7 @@ SETTINGS = {
 }
 
 
-def evaluation_config(context, training_seed, selected_heads):
+def evaluation_config(context, training_seed, selected_heads, *, task="assembly"):
     run = copy.deepcopy(context.trial_run_params)
     experiment = copy.deepcopy(context.experiment_params)
     params = run["alg_params"]
@@ -41,7 +41,7 @@ def evaluation_config(context, training_seed, selected_heads):
         run.get("env") != "MetaWorld-v0"
         or run.get("alg") != "AMBITDMPC2/AMBITDMPC2"
         or run.get("seed") != training_seed
-        or experiment.get("env_params", {}).get("task") != "assembly"
+        or experiment.get("env_params", {}).get("task") != task
         or context.metadata["checkpoint"]["step"] != 1_000_000
         or params.get("num_q") != 10
         or params.get("q_pair_size") != 10
@@ -50,7 +50,7 @@ def evaluation_config(context, training_seed, selected_heads):
         or params.get("inner_operator") != "sac"
         or params.get("inner_execution_action") != "policy_sample"
     ):
-        raise ValueError("Expected a final Meta-World Assembly Q10 checkpoint for the requested seed.")
+        raise ValueError(f"Expected a final Meta-World {task} Q10 checkpoint for seed {training_seed}.")
     run.update(seed=EVAL_SEED, device="cuda")
     params.update(
         seed=EVAL_SEED,
@@ -67,7 +67,7 @@ def evaluation_config(context, training_seed, selected_heads):
     return run, experiment
 
 
-def rollout(model, env, *, smoke):
+def rollout(model, env, *, smoke, verify_decision=None):
     episodes = []
     for index in range(1 if smoke else 10):
         # The environment stream advances across consecutive episodes.
@@ -88,7 +88,9 @@ def rollout(model, env, *, smoke):
                 collect_diagnostics=False,
             )
             if not np.isfinite(action).all():
-                raise FloatingPointError("Non-finite Assembly action.")
+                raise FloatingPointError("Non-finite Meta-World action.")
+            if verify_decision is not None:
+                verify_decision(model.agent.last_inner_metrics)
             if decision == 0:
                 first_action = np.asarray(action).tolist()
             obs, reward, terminated, truncated, info = env.step(action)
@@ -96,7 +98,7 @@ def rollout(model, env, *, smoke):
             decision += 1
             done = bool(terminated or truncated)
         if not math.isfinite(total_reward):
-            raise FloatingPointError("Non-finite Assembly return.")
+            raise FloatingPointError("Non-finite Meta-World return.")
         success = None
         if not smoke:
             if not done or decision != EPISODE_LENGTH:

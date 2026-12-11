@@ -160,6 +160,49 @@ storage. Each allocation validates its actual L40 before training in place.
 The shared launcher saves full state every 15 minutes at an episode boundary
 or every 25k decisions, and verifies the handoff before a walltime requeue.
 
+## Final Q10 planner ablations
+
+Use [the checkpoint evaluator](../../slurm/eval_metaworld_q10_ablation.py)
+for final 1,000,000-decision Assembly, Hand-Insert, Push, and Stick-Pull
+checkpoints. The one-axis settings share the trained J8/C16/A4 reference.
+Horizon stays at three with 128 rollouts per round. All ten critics are used
+with the trained actor mean and target minimum.
+
+| Sweep | Values | Fixed settings |
+| --- | --- | --- |
+| Rounds J | 0, 1, 2, 4, 6, 8, 10, 12 | C16, A4 |
+| Critic updates C per round | 0, 4, 8, 12, 16 | J8, A4 |
+| Actor updates A per round | 1, 2, 4, 6, 8 | J8, C16 |
+
+Each checkpoint has 16 distinct settings. Each setting evaluates ten
+consecutive 100-decision episodes, initializing the environment and
+controller streams to 55 once. The controller starts a fresh inner solve
+at every decision and executes the policy mean. J0 executes the prior mean.
+Success is read from the final raw simulator step. Each episode also
+records total return and the initial current frame and goal digest.
+
+J10 and J12 raise the action-local replay capacity to 5,120 transitions to
+retain all imagined transitions. Other settings retain the trained
+capacity of 3,072. The evaluator uses the same strict compiled vmap and
+TF32-high configuration as the Assembly reduction screen, with whole-inner
+CUDA graphs disabled. All controller decisions are checked against their
+requested model and update counts. Results are written atomically after
+checking that the outer model stayed frozen.
+
+```bash
+python slurm/eval_metaworld_q10_ablation.py \
+  --task assembly --training-seed 55 --source-run "<W&B training run ID>" \
+  --checkpoint /path/to/final-checkpoint \
+  --checkpoint-sha256 "<checkpoint SHA-256>" --metadata-sha256 "<sidecar SHA-256>" \
+  --setting j8 --output /path/to/results/assembly/seed_55/j8.json
+```
+
+Use the pinned Meta-World interpreter. `--list-settings` prints all
+workloads. Replace `--setting` and `--output` with `--preflight` to verify
+the file hashes and saved training profile without opening CUDA.
+`--smoke` executes up to eight decisions in a scheduler allocation and
+records a separate result without an episode success rate.
+
 ## Runtime and compatibility
 
 The [isolated runtime](../../environments/metaworld/README.md) uses the
