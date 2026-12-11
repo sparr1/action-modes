@@ -159,6 +159,8 @@ class InnerImprovementEngine(RetraceInnerMixin):
         self._whole_graph_runner = None
         self._whole_graph_resume = None
         self._whole_graph_worker = False
+        # Frozen evaluation can opt into sampling while retaining eval_mode.
+        self.eval_execution_action = "mean"
         self.cfg = agent.cfg
         self.model = agent.model
         self.device = agent.device
@@ -5762,7 +5764,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
         inner_bounds=True,
         return_info=False,
     ):
-        mode = "mean" if eval_mode else str(self.cfg.inner_execution_action)
+        mode = self.eval_execution_action if eval_mode else str(self.cfg.inner_execution_action)
         std_scale = float(self.cfg.inner_execution_std_scale)
         if mode == "policy_sample" and std_scale == 0.0:
             mode = "mean"
