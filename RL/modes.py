@@ -163,7 +163,7 @@ class ModalAlg(Algorithm):
                 # (next_state, steps), reward, terminal, _, _ = ret
                 # next_state = np.array(next_state, dtype=np.float32, copy=False)
                 # next_state = np.asarray(state, dtype = np.float32)
-                next_predict_ret = self.predict(next_raw_state, j%sticky_orch_value, old_orch_act)
+                next_predict_ret = self.predict(next_raw_state, (j+1)%sticky_orch_value, old_orch_act)
                 # act, act_param, all_action_parameters = agent.act(state)
                 # act_param =  all_action_parameters[act]
 

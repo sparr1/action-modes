@@ -95,7 +95,7 @@ class PAMDP(Algorithm):
 
                 # (next_state, steps), reward, terminal, _, _ = ret
                 # next_state = np.array(next_state, dtype=np.float32, copy=False)
-                next_state = np.asarray(state, dtype = np.float32)
+                next_state = np.asarray(next_state, dtype = np.float32)
 
                 next_act, next_act_param, next_all_action_parameters = agent.act(next_state)
                 next_action = self.pad_action(next_act, next_act_param)

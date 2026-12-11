@@ -4,6 +4,7 @@ from .VAntMaze import VAntMazeEnv
 from .AntMaze import MyAntMazeEnv
 from .HumanoidMaze import MyHumanoidMazeEnv
 
+
 register(id="VarLegsAnt-v0",
     entry_point="domains:AntVariableLegsEnv",          # "<module>:<class or callable>"
     max_episode_steps=1000,              # optional
@@ -64,9 +65,15 @@ register(id="8AntMaze-v0",
     order_enforce=True,                  # default; keeps Gymnasium API strict
     kwargs={"num_legs":8, "render_mode":"human"}
     )
-register(id="8AntMazeDense-v0",
-    entry_point="domains:VAntMazeEnv",          # "<module>:<class or callable>"
-    max_episode_steps=1000,              # optional
-    order_enforce=True,                  # default; keeps Gymnasium API strict
-    kwargs={"num_legs":8, "reward_type": "dense", "render_mode":"human"}
-    )
+register(
+    id="HumanoidCrawlMaze-v0",
+    entry_point="domains.HumanoidCrawlMaze:HumanoidCrawlMaze",
+    max_episode_steps=2000,
+    order_enforce=True,
+    kwargs={
+        "cell_size": 2.0,
+        "clearance": 0.65,
+        "success_radius": 0.5,
+        "render_mode": "human",
+    },
+)

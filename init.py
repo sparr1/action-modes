@@ -27,6 +27,7 @@ my_domains = {
             "8ant": "8AntMaze-v0",
             "my_ant":"MyAntMaze-v0",
             "my_hum":"MyHumanoidMaze-v0",
+            "hum_crawl":"HumanoidCrawlMaze-v0",
             "2ant_dense": "2AntMazeDense-v0",
             "4ant_dense": "4AntMazeDense-v0",
             "6ant_dense": "6AntMazeDense-v0",
@@ -34,7 +35,7 @@ my_domains = {
 }
 
 train_env_params = {
-                    "id": my_domains["my_hum"],
+                    "id": my_domains["hum_crawl"],
                     # "exclude_current_positions_from_observation":False,
                     "max_episode_steps":750,
                     # "render_mode": "human",
@@ -101,6 +102,7 @@ test_env = prepare_env(test_env_params)
 
 print(train_env.observation_space)
 print(train_env.action_space)
+
 params={"learning_starts":int(1e4), "buffer_size":int(1e6)}
 model = Baseline("SAC", train_env, params = params)
 # model.set_checkpointing(10000, ".", name_prefix="init-test")
@@ -112,7 +114,7 @@ model = Baseline("SAC", train_env, params = params)
 # model.load("logs/AntPlaneMoveFinal_2024-11-13_10-22-56/models/model:AntSAC_1")
 # model.load("/home/sparr/projects/action_modes/models/controllers_v2/model:AntRotator")
 # model.load("/home/sparr/projects/action_modes/logs/Ant_2025-10-09_11-56-13/models/model:AntSAC_0")
-#model_rotate = Baseline("SAC", train_env, params = params)
+# model_rotate = Baseline("SAC", train_env, params = params)
 # model.load("logs/AntPlaneRotateNew_2024-10-10_16-22-19/models/model:AntSAC_0")
 # model.load("models/controllers_v2/model:AntWalker")
 # model.load("logs/AntPlaneRotateNew_2024-10-09_12-24-24/models/model:AntSAC_1")
@@ -172,7 +174,6 @@ for _ in range(150000):
     print("info", info)
     # print('achieved position: ',achieved_pos, 'desired position: ', desired_pos)
     # print('achieved velocity: ',achieved_pos, 'desired velocity: ', desired_pos)
-
     # print("target position:", test_env._task.desired_position)
     print(reward)
     # for i,label in enumerate(labels):
