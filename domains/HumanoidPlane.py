@@ -92,5 +92,6 @@ class HumanoidPlane(gym.Wrapper):
     #TODO move relative velocity calculations here?
     def get_task_info(self, incl_xy = True):
         offset = 2 if incl_xy else 0
-        return {"velocity_coords": (22+offset, 28+offset),
+        return {"position_coords":(0,3),
+                "velocity_coords": (22+offset, 28+offset),
                 "dir_coords": (1+offset, 5+offset)}
