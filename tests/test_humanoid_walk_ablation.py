@@ -90,6 +90,58 @@ def test_checkpoint_hash_must_match(checkpoint):
         validate_checkpoint(weight, "0" * 64, metadata_hash)
 
 
+def q10_checkpoint(checkpoint, task, seed, **overrides):
+    weight, weight_hash, _ = checkpoint
+    sidecar = weight.with_suffix(weight.suffix + ".metadata.json")
+    metadata = json.loads(sidecar.read_text())
+    run = metadata["trial_run_params"]
+    run["name"] = f"ambi_{task.replace('-', '_')}_mrsq_q10_seed{seed}"
+    run["seed"] = seed
+    run["alg_params"].update({
+        "num_q": 10, "q_pair_size": 10, "q_representation": "distributional",
+        "outer_q_actor_reduction": "mean_all", "outer_q_target_reduction": "min_all",
+        "inner_q_actor_reduction": "mean_all", "inner_q_target_reduction": "min_all",
+        "outer_actor_entropy_mode": "squashed", "inner_actor_entropy_mode": "squashed",
+        "inner_rounds": 8, "inner_rollout_horizon": 3, "inner_rollouts_per_round": 128,
+        "inner_critic_updates_per_round": 16, "inner_actor_updates_per_round": 4,
+        "inner_finite_horizon": True, "inner_behavior_action": "policy_sample",
+        "inner_execution_action": "policy_sample", **overrides,
+    })
+    metadata["experiment_params"]["env_params"]["task"] = task
+    sidecar.write_text(json.dumps(metadata))
+    return weight, weight_hash, _file_digest(sidecar)
+
+
+@pytest.mark.parametrize("task,seed", product(DMC_POSTTANH_TASKS, (55, 56, 57)))
+def test_dmc_q10_preflight_and_horizon_scope(checkpoint, capsys, task, seed):
+    weight, weight_hash, sidecar_hash = q10_checkpoint(checkpoint, task, seed)
+    source = f"entity/ambi/{task}-{seed}"
+    arguments = [
+        "--task", task, "--preflight", "--training-seed", str(seed), "--source-run", source,
+        "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", sidecar_hash,
+    ]
+    main(["--dmc-q10-sweep", *arguments])
+    assert json.loads(capsys.readouterr().out) == {
+        "checkpoint_step": 1_000_000, "source_run": source, "training_seed": seed, "task": task,
+        "settings": ["j0", "j1", "j2", "j4", "j6", "j8", "j10", "j12",
+                     "c0", "c4", "c8", "c12", "a1", "a2", "a6", "a8"],
+    }
+    if task.startswith("humanoid-"):
+        main(["--dmc-q10-horizon", *arguments])
+        assert json.loads(capsys.readouterr().out)["settings"] == ["h1", "j8", "h5"]
+    else:
+        with pytest.raises(SystemExit, match="2"):
+            main(["--dmc-q10-horizon", *arguments])
+        assert "requires a Humanoid task" in capsys.readouterr().err
+
+
+def test_dmc_q10_requires_the_trained_reductions(checkpoint):
+    task, seed = "humanoid-walk", 55
+    checkpoint = q10_checkpoint(checkpoint, task, seed, inner_q_target_reduction="min_pair")
+    with pytest.raises(ValueError, match="Q10 inner_q_target_reduction='min_all'"):
+        validate_dmc_posttanh_checkpoint(*checkpoint, task=task, training_seed=seed, q10=True)
+
+
 @pytest.mark.parametrize("task,seed", zip(DMC_POSTTANH_TASKS, (55, 56, 57, 55, 56, 57, 55)))
 def test_dmc_posttanh_sweep_preflight_uses_saved_task_seed_and_source(checkpoint, capsys, task, seed):
     weight, weight_hash, _ = checkpoint
@@ -335,8 +387,14 @@ def test_humanoid_walk_rollout_sweep_preserves_reference_and_retains_all_rollout
 
 
 @pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])
-def test_validation_requires_requested_workload_and_complete_stream(setting, checkpoint):
-    context = validate_checkpoint(*checkpoint)
+@pytest.mark.parametrize("q10", [False, True])
+def test_validation_requires_requested_workload_and_complete_stream(setting, checkpoint, q10):
+    if q10:
+        task, seed = "humanoid-walk", 55
+        checkpoint = q10_checkpoint(checkpoint, task, seed)
+        context = validate_dmc_posttanh_checkpoint(*checkpoint, task=task, training_seed=seed, q10=True)
+    else:
+        context = validate_checkpoint(*checkpoint)
     resolved = resolve_preset(MATRIX, f"ablation/{setting}", checkpoint_context=context)
     parameters = resolved["algorithm_config"]["alg_params"]
     sampling = consecutive_protocol(resolved["evaluation"])
@@ -352,12 +410,22 @@ def test_validation_requires_requested_workload_and_complete_stream(setting, che
             "selector": f"ablation/{setting}", "execution_action": "mean", "outer_state_unchanged": True,
             "outer_updates_before": 100, "outer_updates_after": 100, "controller_seed": 55,
             "episode_sampling": sampling, "episodes": episodes,
-            "resolved_config": parameters, **(
+            "resolved_config": parameters.copy(), "critic_spec": {"num_q": 10 if q10 else 5}, **(
                 {"execution_backend": GRAPH, "graph_replays": 5000} if setting != "j0" else {}
             ),
         }],
     }
     validate_result(payload, resolved, checkpoint[1], sampling, 500)
+    if q10:
+        result = payload["results"][0]
+        result["resolved_config"]["inner_q_actor_reduction"] = "mean_pair"
+        with pytest.raises(ValueError, match="preserve all ten trained critic heads and Q10 reductions"):
+            validate_result(payload, resolved, checkpoint[1], sampling, 500)
+        result["resolved_config"]["inner_q_actor_reduction"] = "mean_all"
+        result["critic_spec"]["num_q"] = 5
+        with pytest.raises(ValueError, match="preserve all ten trained critic heads and Q10 reductions"):
+            validate_result(payload, resolved, checkpoint[1], sampling, 500)
+        result["critic_spec"]["num_q"] = 10
     episodes[-1]["model_metrics"]["inner_compile_fallback"] = 1
     with pytest.raises(ValueError, match="inner_compile_fallback"):
         validate_result(payload, resolved, checkpoint[1], sampling, 500)

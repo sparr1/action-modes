@@ -48,6 +48,29 @@ CAMPAIGNS = {
     "humanoid-walk": (MATRIX, "ambi_inner_entropy_posttanh_outer_adapt", (STEP,)),
     "dog-trot": (DOG_TROT_MATRIX, "ambi_posttanh_outer_adapt_dog_trot", (500_000, STEP)),
 }
+Q10_CRITIC_PROFILE = {
+    "num_q": 10,
+    "q_pair_size": 10,
+    "q_representation": "distributional",
+    "outer_q_actor_reduction": "mean_all",
+    "outer_q_target_reduction": "min_all",
+    "inner_q_actor_reduction": "mean_all",
+    "inner_q_target_reduction": "min_all",
+}
+Q10_TRAINING_PROFILE = {
+    **Q10_CRITIC_PROFILE,
+    "outer_actor_entropy_mode": "squashed",
+    "inner_actor_entropy_mode": "squashed",
+    "inner_operator": "sac",
+    "inner_finite_horizon": True,
+    "inner_behavior_action": "policy_sample",
+    "inner_batch_size": 256,
+    "inner_replay_capacity": 3072,
+    "inner_replay_sampling": "with_replacement",
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_solve_interval": 1,
+}
 
 
 def _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256):
@@ -81,22 +104,28 @@ def validate_checkpoint(
     return context
 
 
-def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed):
+def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed, q10=False):
     context = _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256)
     run = context.trial_run_params
     env = context.experiment_params["env_params"]
     parameters = run["alg_params"]
     name = run.get("name", "")
+    preset = "Q10 actor mean / target min" if q10 else "post-tanh sampled"
+    matching_name = "mrsq_q10" in name if q10 else "posttanh" in name and "outer_adapt" in name
     if (context.metadata["checkpoint"]["step"] != STEP
             or run.get("seed") != training_seed
             or run["env"] != "DMControl-v0" or run["alg"] != "AMBITDMPC2/AMBITDMPC2"
             or env.get("task") != task or env.get("obs", "state") != "state"
-            or "posttanh" not in name or "outer_adapt" not in name
+            or not matching_name
             or parameters.get("inner_execution_action") != "policy_sample"
-            or parameters.get("num_q") != 5 or parameters.get("train_unroll_horizon") != 3
+            or parameters.get("num_q") != (10 if q10 else 5) or parameters.get("train_unroll_horizon") != 3
             or parameters.get("inner_rounds") != 8 or parameters.get("inner_rollout_horizon") != 3
             or parameters.get("inner_rollouts_per_round") != 128):
-        raise ValueError(f"Expected the seed-{training_seed} post-tanh sampled {task} state checkpoint at {STEP:,}.")
+        raise ValueError(f"Expected the seed-{training_seed} {preset} {task} state checkpoint at {STEP:,}.")
+    if q10:
+        for key, expected in Q10_TRAINING_PROFILE.items():
+            if parameters.get(key) != expected:
+                raise ValueError(f"Expected the saved Q10 {key}={expected!r}; got {parameters.get(key)!r}.")
     return context
 
 
@@ -137,15 +166,19 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
     if any(episode["length"] != max_steps or not math.isfinite(episode["return"]) for episode in episodes):
         raise ValueError("Missing decisions or non-finite episode return.")
     decisions = max_steps * sampling["num_episodes"]
+    config = result["resolved_config"]
+    if parameters.get("num_q") == 10:
+        if (result["critic_spec"]["num_q"] != 10
+                or any(config.get(key) != expected for key, expected in Q10_CRITIC_PROFILE.items())):
+            raise ValueError("Evaluation must preserve all ten trained critic heads and Q10 reductions.")
     if expects_graph:
-        config = result["resolved_config"]
         if (result.get("execution_backend") != GRAPH or result.get("graph_replays") != decisions
                 or config["critic_ensemble_backend"] != "vmap"
                 or not config["compile"] or not config["compile_strict"]
                 or config["inner_replay_capacity"] != parameters["inner_replay_capacity"]
                 or config["inner_solve_interval"] != 1):
             raise ValueError("Expected one strict compiled vmap graph replay per decision with action-local replay.")
-    elif result.get("graph_replays", 0) or result["resolved_config"]["inner_operator"] != "none":
+    elif result.get("graph_replays", 0) or config["inner_operator"] != "none":
         raise ValueError("J0 must execute only the frozen policy prior.")
     workload = expected_workload(parameters)
     for episode in episodes:
@@ -169,6 +202,8 @@ def main(argv=None):
     factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
     factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
+    factorial.add_argument("--dmc-q10-sweep", action="store_true", help="Select the 16 one-axis settings for a final DMC Q10 checkpoint.")
+    factorial.add_argument("--dmc-q10-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid Q10 checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
     parser.add_argument("--setting")
@@ -181,9 +216,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
-    dmc_sweep = args.dmc_posttanh_sweep or args.dmc_posttanh_horizon
-    if args.dmc_posttanh_horizon and args.task not in HUMANOID_TASKS:
-        parser.error("--dmc-posttanh-horizon requires a Humanoid task.")
+    dmc_horizon = args.dmc_posttanh_horizon or args.dmc_q10_horizon
+    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon
+    dmc_sweep = args.dmc_posttanh_sweep or args.dmc_q10_sweep or dmc_horizon
+    if dmc_horizon and args.task not in HUMANOID_TASKS:
+        flag = "--dmc-q10-horizon" if dmc_q10 else "--dmc-posttanh-horizon"
+        parser.error(f"{flag} requires a Humanoid task.")
     if args.task not in CAMPAIGNS and not dmc_sweep:
         parser.error(f"--task {args.task} requires a DMC post-tanh sweep.")
     if args.source_run is not None and not dmc_sweep:
@@ -207,14 +245,14 @@ def main(argv=None):
     else:
         matrix_path = CAMPAIGNS[args.task][0]
     matrix = load_preset_matrix(matrix_path)
-    if args.dmc_posttanh_horizon:
+    if dmc_horizon:
         reference = matrix["comparisons"]["ablation"]["reference"]
         settings = ["h1", reference, "h5"]
     elif dog_factorial or walk_sweep:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
-        if args.dmc_posttanh_sweep:
+        if dmc_sweep:
             settings = [setting for setting in settings if setting[0] in "jca"]
     if args.list_settings:
         print("\n".join(settings))
@@ -232,7 +270,7 @@ def main(argv=None):
         source_run = args.source_run
         seed_info = {"training_seed": seed, "task": args.task}
         context = validate_dmc_posttanh_checkpoint(
-            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256, task=args.task, training_seed=seed,
+            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256, task=args.task, training_seed=seed, q10=dmc_q10,
         )
     elif walk_sweep:
         seed = args.training_seed

@@ -366,3 +366,24 @@ CPU `publish` process per selector alongside the release controller, passing the
 same array ID. Results and progress panels update after each checkpoint rather
 than waiting for training or the whole array to finish. Publishers verify all
 16 points before exiting. No recurring agent is required.
+
+## Final DMC Q10 refinement ablations
+
+Use `slurm/humanoid_walk_ablation.py --dmc-q10-sweep` for the iteration, critic
+update, and actor update sweeps on the seven Humanoid and Dog tasks. Use
+`--dmc-q10-horizon` for the H=1, 3, and 5 sweep on Humanoid Walk, Run, and Stand.
+Both modes take a final 1M-decision Q10 checkpoint for training seed 55, 56, or
+57, its W&B source run, and SHA-256 hashes for the weights and sidecar. Use
+`--list-settings` to see the selector names and `--preflight` to verify inputs
+without CUDA.
+
+The shared matrix uses one fresh inner solve per real decision, 128 imagined
+rollouts per iteration, and action-local replay with capacity for 5,120 transitions.
+The nonswept reference uses eight iterations, horizon three, 16 critic updates,
+and four actor updates per iteration. Both the outer and inner Q10 critics
+preserve all ten trained heads, with the mean for the actor and minimum for
+targets. Evaluation uses ten consecutive 500-decision episodes and mean real
+actions. Environment and controller RNG streams both start at seed 55 and
+advance continuously across episodes. The J=0 setting executes the frozen
+prior mean. Active refinement uses strict compiled vmap CUDA graphs with
+TF32-high precision.
