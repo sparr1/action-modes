@@ -1,5 +1,8 @@
 import os, json
 import numpy as np
+from collections import defaultdict
+from numbers import Real
+
 
 #we will have a few different settings for logs: "none", "overwrite", "warn", and "timestamp"
 #the first just does not save logs, the second will ALWAYS delete any folders under the name of the experiment prior to running, the third will refuse to run if there are folders, 
@@ -38,48 +41,95 @@ class TrainingLogger():
         print("log directory set to ", log_dir)
 
         
+    # def on_episode(self) -> None:
+    #     self.episode_count += 1
+
+    #     trajectory = {
+    #         "rewards": self.episode_rewards,
+    #         "observations": self.episode_observations,
+    #         "actions": self.episode_actions,
+    #         "info": self.episode_info
+    #     }
+    #     if self._log_type == 'detailed':
+    #         with open(os.path.join(self.train_episodes_dir, f"episode_{self.episode_count}.json"), 'w') as f:
+    #             json.dump(trajectory, f)
+
+    #     # Calculate high-level summary
+    #     # print(self.episode_rewards)
+    #     total_reward = sum(self.episode_rewards)
+    #     num_steps = len(self.episode_rewards)
+
+    #     # print(total_reward)
+    #     # avg_reward = np.mean(self.episode_rewards)
+    #     if self._log_info:
+    #         goal_key = [k for k in list(self.episode_info[0].keys()) if "desired" in k][0]
+    #         goal = self.episode_info[0][goal_key]
+    #         base_reward = sum([item["base"] for item in self.episode_info])
+    #         healthy_bonus = sum([item["healthy_bonus"] for item in self.episode_info])
+    #         control_cost = sum([item["control cost"] for item in self.episode_info])
+    #         contact_cost = sum([item["contact cost"] for item in self.episode_info])
+    #         # Write summary to a file
+    #         with open(self.summary_file, 'a') as f:
+    #             f.write(f"episode_{self.episode_count}: "
+    #                     f"Total Reward = {total_reward}, "
+    #                     f"Total Base = {base_reward}, "
+    #                     f"Total Healthy = {healthy_bonus}, "
+    #                     f"Total Control = {control_cost}, "
+    #                     f"Total Contact = {contact_cost}, "
+    #                     f"Goal = {goal}, Steps = {num_steps},\n")
+    #     else:
+    #          with open(self.summary_file, 'a') as f:
+    #             f.write(f"episode_{self.episode_count}: "
+    #                     f"Total Reward = {total_reward}, "
+    #                     f"Steps = {num_steps},\n")
+    #     self.reset_episode()
+    def _json_default(value):
+        if isinstance(value, np.ndarray):
+            return value.tolist()
+        if isinstance(value, np.generic):
+            return value.item()
+        raise TypeError(f"Cannot serialize {type(value).__name__} as JSON")
+    
     def on_episode(self) -> None:
         self.episode_count += 1
+        episode = f"episode_{self.episode_count}"
 
-        trajectory = {
-            "rewards": self.episode_rewards,
-            "observations": self.episode_observations,
-            "actions": self.episode_actions,
-            "info": self.episode_info
-        }
-        if self._log_type == 'detailed':
-            with open(os.path.join(self.train_episodes_dir, f"episode_{self.episode_count}.json"), 'w') as f:
-                json.dump(trajectory, f)
+        if self._log_type == "detailed":
+            trajectory = {
+                "rewards": self.episode_rewards,
+                "observations": self.episode_observations,
+                "actions": self.episode_actions,
+                "info": self.episode_info,
+            }
+            with open(os.path.join(self.train_episodes_dir, episode + ".json"), "w") as f:
+                json.dump(trajectory, f, default=self._json_default)
 
-        # Calculate high-level summary
-        # print(self.episode_rewards)
-        total_reward = sum(self.episode_rewards)
-        num_steps = len(self.episode_rewards)
-
-        # print(total_reward)
-        # avg_reward = np.mean(self.episode_rewards)
+        fields = [f"Total Reward = {sum(self.episode_rewards)}"]
         if self._log_info:
-            goal_key = [k for k in list(self.episode_info[0].keys()) if "desired" in k][0]
-            goal = self.episode_info[0][goal_key]
-            base_reward = sum([item["base"] for item in self.episode_info])
-            healthy_bonus = sum([item["healthy_bonus"] for item in self.episode_info])
-            control_cost = sum([item["control cost"] for item in self.episode_info])
-            contact_cost = sum([item["contact cost"] for item in self.episode_info])
-            # Write summary to a file
-            with open(self.summary_file, 'a') as f:
-                f.write(f"episode_{self.episode_count}: "
-                        f"Total Reward = {total_reward}, "
-                        f"Total Base = {base_reward}, "
-                        f"Total Healthy = {healthy_bonus}, "
-                        f"Total Control = {control_cost}, "
-                        f"Total Contact = {contact_cost}, "
-                        f"Goal = {goal}, Steps = {num_steps},\n")
-        else:
-             with open(self.summary_file, 'a') as f:
-                f.write(f"episode_{self.episode_count}: "
-                        f"Total Reward = {total_reward}, "
-                        f"Steps = {num_steps},\n")
-        self.reset_episode()
+            component_labels = {
+                "base": "Total Base",
+                "healthy_bonus": "Total Healthy",
+                "control cost": "Total Control",
+                "contact cost": "Total Contact",
+            }
+            totals = defaultdict(float)
+            counts = defaultdict(int)
+            goals = {}
+            for item in self.episode_info:
+                for key, value in item.items():
+                    if key.startswith("desired"):
+                        goals.setdefault(key, value)
+                    elif isinstance(value, (Real, np.bool_)):
+                        totals[key] += float(value)
+                        counts[key] += 1
+            for key, label in component_labels.items():
+                if key in totals:
+                    fields.append(f"{label} = {totals[key]}")
+            for key, value in goals.items():
+                label = "Goal" if len(goals) == 1 else key
+                fields.append(f"{label} = {value}")
+            for key in sorted(totals.keys() - component_labels.keys()):
+                fields.append(f"Mean {key} = {totals[key] / counts[key]:.6g}")
 
     def on_step(self, data) -> bool:
         # Check that the `dones` local variable is defined

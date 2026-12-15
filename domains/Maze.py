@@ -602,7 +602,131 @@ class ChangeZSupportClassifier(SupportClassifier):
 
     def rule(self, observation):
         return check_speed(observation, self.speed_range)
-    
+
+class _CrawlTask(Task):
+    """Read the live HumanoidPlane measurements once per reward calculation."""
+
+    def __init__(self, modify_obs):
+        super().__init__()
+        self.modify_obs = modify_obs
+        self._read_crawl_state = None
+
+    def set_task_info(self, task_info):
+        self._read_crawl_state = task_info["get_crawl_state"]
+
+    def get_goal_length(self):
+        return 1
+
+    def reset(self, seed=32):
+        return super().reset()
+
+    def get_termination(self, obs):
+        return False
+
+    def get_reward(self, observation, last_action, contact_forces):
+        if self._read_crawl_state is None:
+            raise RuntimeError(f"Bind {type(self).__name__} to HumanoidPlane with set_task_info first")
+        return self.score_state(self._read_crawl_state())
+
+    def score_state(self, state):
+        """Return the reward and diagnostics for one set of live measurements."""
+        raise NotImplementedError
 
 
+class CrawlPosture(_CrawlTask):
+    """Reward low supported posture on a plane; all clearances are in metres."""
 
+    def __init__(self, top_height=0.90, trunk_height=0.15, limb_height=0.05,
+                 ceiling_width=0.25, limb_width=0.15, modify_obs=True):
+        super().__init__(modify_obs)
+        self.set_goal(top_height)
+        if not all(math.isfinite(x) and x > 0 for x in
+                   (trunk_height, ceiling_width, limb_width)):
+            raise ValueError("trunk_height, ceiling_width and limb_width must be positive")
+        if not math.isfinite(limb_height) or limb_height < 0:
+            raise ValueError("limb_height must be finite and nonnegative")
+        self.trunk_height = trunk_height
+        self.limb_height = limb_height
+        self.ceiling_width = ceiling_width
+        self.limb_width = limb_width
+
+    def get_goal(self):
+        return self.top_height
+
+    def set_goal(self, new_goal):
+        height = float(np.asarray(new_goal).item())
+        if not math.isfinite(height) or height <= 0:
+            raise ValueError("top_height must be finite and positive")
+        self.top_height = height
+
+    @staticmethod
+    def _below(value, target, width):
+        excess = max(0.0, value - target) / width
+        return 1.0 / (1.0 + excess * excess)
+
+    def score_state(self, s):
+        ceiling = self._below(s["top_height"], self.top_height, self.ceiling_width)
+        fraction = min(1.0, max(0.0, s["trunk_clearance"] / self.trunk_height))
+        trunk = fraction * fraction * (3.0 - 2.0 * fraction)
+        hand = self._below(min(s["left_hand_clearance"], s["right_hand_clearance"]),
+                           self.limb_height, self.limb_width)
+        knee = self._below(min(s["left_knee_clearance"], s["right_knee_clearance"]),
+                           self.limb_height, self.limb_width)
+        posture = ceiling * trunk * (0.4 + 0.6 * hand * knee)
+        info = {key: value for key, value in s.items() if key.endswith("_clearance")}
+        info.update(top_height=s["top_height"], ceiling_score=ceiling, trunk_score=trunk,
+                    hand_score=hand, knee_score=knee, posture=posture)
+        return posture, info
+
+
+class CrawlVelocity(_CrawlTask):
+    """Track the planar COM velocity (desired_velocity, 0) in world-frame m/s."""
+
+    def __init__(self, desired_velocity=0.5, velocity_sigma=0.25, modify_obs=True):
+        super().__init__(modify_obs)
+        self.set_goal(desired_velocity)
+        self.velocity_sigma = float(velocity_sigma)
+        if not math.isfinite(self.velocity_sigma) or self.velocity_sigma <= 0:
+            raise ValueError("velocity_sigma must be finite and positive")
+
+    def get_goal(self):
+        return self.desired_velocity
+
+    def set_goal(self, new_goal):
+        velocity = float(np.asarray(new_goal).item())
+        if not math.isfinite(velocity):
+            raise ValueError("desired_velocity must be finite")
+        self.desired_velocity = velocity
+
+    def score_state(self, state):
+        vx, vy = state["com_velocity_xy"]
+        error = math.hypot(vx - self.desired_velocity, vy) / self.velocity_sigma
+        velocity_score = math.exp(-0.5 * error * error)
+        return velocity_score, {
+            "desired_velocity": self.desired_velocity,
+            "achieved_velocity": float(vx),
+            "lateral_velocity": float(vy),
+            "velocity_score": velocity_score,
+        }
+
+
+class Crawl(CrawlVelocity):
+    """Track a scalar speed command while maintaining CrawlPosture.
+
+    Posture parameters such as top_height are fixed task settings. The scalar
+    observation goal is the signed world-x velocity command in m/s.
+    """
+
+    def __init__(self, desired_velocity=0.5, velocity_sigma=0.25, modify_obs=True,
+                 **posture_params):
+        super().__init__(desired_velocity, velocity_sigma, modify_obs)
+        self._posture = CrawlPosture(**posture_params)
+
+    def score_state(self, state):
+        posture, info = self._posture.score_state(state)
+        velocity, velocity_info = super().score_state(state)
+        product = posture * velocity
+        reward = 0.2 * posture + 0.2 * velocity + 0.6 * product
+        info.update(velocity_info)
+        info["posture_velocity_product"] = product
+        return reward, info
