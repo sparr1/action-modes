@@ -1,5 +1,5 @@
 from RL.baselines import Baseline
-from modes.tasks import Subtask
+from modes.tasks import Subtask, make_task
 from domains.AntPlane import AntPlane
 from domains.HumanoidPlane import HumanoidPlane
 import importlib, json
@@ -19,6 +19,9 @@ def initialize_alg(alg_string, alg_params, domain, custom_action_space = None):
             try:
                 model = Baseline(alg_name, domain, alg_params)
             except Exception as e:
+                from modes.blocks import TaskBlocks
+                if isinstance(domain, TaskBlocks):
+                    raise
                 print(e)
                 return #if we cannot run this baseline, we just try another
         elif file_name == "PAMDP":
@@ -66,15 +69,9 @@ def setup_wrapper(domain, wrapper_name, wrapper_params):
     if wrapper_name == 'Subtask':      
         try:
             print(wrapper_params["task"])
-            module_name,task_name = wrapper_params["task"].split(':') 
-            # print(module)
-            module = importlib.import_module(module_name)
-            task_class = getattr(module,task_name) #grab the specific task
-            p = wrapper_params["task_params"]
-            task = task_class(**p)  
-            domain = Subtask(domain, task) #replace the reward function and termination conditions based on task, then return the new wrapped domain.
+            domain = Subtask(domain, make_task(wrapper_params))
         except (ModuleNotFoundError, AttributeError) as e:
-            raise ValueError(f"Could not find model class '{task_name}' in module '{module_name}': {e}")
+            raise ValueError(f"Could not load task {wrapper_params['task']!r}: {e}") from e
     elif wrapper_name == 'AntPlane':
         domain = AntPlane(domain, **wrapper_params)
     elif wrapper_name == 'HumanoidPlane':

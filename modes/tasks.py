@@ -1,8 +1,16 @@
+import importlib
 import gymnasium as gym
 import numpy as np
 import math
 import traceback, sys
 from utils.utils import listify
+
+
+def make_task(spec):
+    module, name = spec["task"].split(":")
+    task_class = getattr(importlib.import_module(module), name)
+    return task_class(**spec.get("task_params", {}))
+
 #A task in this case is a specification which includes a reward function. 
 #the policy derived from optimizing this reward function will become a modal controller once paired with a support classifier.
 

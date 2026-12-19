@@ -65,8 +65,31 @@ class Baseline(Algorithm):
         try:
             module = importlib.import_module(module_name)
             model_class = getattr(module,name) #grab the specific algorithm
-        
+            from modes.blocks import TaskBlocks, BlockReplayBuffer
+            if isinstance(env, TaskBlocks):
+                from stable_baselines3.common.off_policy_algorithm import OffPolicyAlgorithm
+                layout = [[name, size] for name, size in zip(env.names, env.goal_sizes)]
+                if issubclass(model_class, OffPolicyAlgorithm) and p.get("replay_buffer_class") is None:
+                    p["replay_buffer_class"] = BlockReplayBuffer
+                checkpoint = p.pop("start_from", None)
+                if checkpoint is not None:
+                    # SAC.load restores architecture, optimizer and entropy coefficient.
+                    p.pop("policy", None)
+                    p.pop("policy_kwargs", None)
+                    model = model_class.load(checkpoint, **p)
+                    if getattr(model, "block_mode_layout", layout) != layout:
+                        raise ValueError("Checkpoint mode order or goal sizes differ from blocks.modes")
+                    model.block_mode_layout = layout
+                    return model
+                policy_kwargs = dict(p.get("policy_kwargs", {}))
+                extractor = policy_kwargs.get("features_extractor_class")
+                if isinstance(extractor, str):
+                    package, attr = extractor.split(":")
+                    policy_kwargs["features_extractor_class"] = getattr(importlib.import_module(package), attr)
+                    p["policy_kwargs"] = policy_kwargs
             model = model_class(**p) #make sure the json elements actually correspond to parameters of the relevant stable_baseline alg!
+            if isinstance(env, TaskBlocks):
+                model.block_mode_layout = layout
             
             return model
             
@@ -96,4 +119,3 @@ class TrajectoryLoggerCallback(BaseCallback):
         
         self.traj_logger.on_step(data = data)
         return True
-    

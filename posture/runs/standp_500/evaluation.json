@@ -1,0 +1,26 @@
+[
+  {
+    "start": "upright",
+    "schedule": [
+      "StandP"
+    ],
+    "episodes": 8,
+    "mean_return": 260.87001625946016,
+    "mean_score": 0.5217400325189203,
+    "acquired": 0,
+    "held_at_end": 0,
+    "median_acquisition_step": null
+  },
+  {
+    "start": "fallen",
+    "schedule": [
+      "StandP"
+    ],
+    "episodes": 8,
+    "mean_return": 72.6714644962259,
+    "mean_score": 0.1453429289924518,
+    "acquired": 0,
+    "held_at_end": 0,
+    "median_acquisition_step": null
+  }
+]

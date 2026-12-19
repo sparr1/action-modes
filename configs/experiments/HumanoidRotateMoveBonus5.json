@@ -1,0 +1,58 @@
+{
+  "configs": [
+    "LocomotionSAC"
+  ],
+  "overrides_alg": {
+    "env": "Humanoid-v4",
+    "alg": "baselines/SAC",
+    "seed": 55,
+    "alg_params": {
+      "policy": "MultiInputPolicy",
+      "seed": 55,
+      "device": "auto",
+      "verbose": 1,
+      "buffer_size": 1000000,
+      "learning_starts": 10000,
+      "batch_size": 128,
+      "train_freq": 50,
+      "gradient_steps": 50,
+      "learning_rate": 5e-05
+    },
+    "total_steps": 5000000,
+    "env_wrappers": [
+      {
+        "name": "HumanoidPlane",
+        "wrapper_params": {
+          "random_resets": false,
+          "random_heading": true,
+          "fallen_start_probability": 0.0
+        }
+      },
+      {
+        "name": "LocomotionSubtask",
+        "wrapper_params": {
+          "task": "domains.Maze:RotateMove",
+          "task_params": {
+            "min_command": -2.0,
+            "max_command": 2.0,
+            "healthy_z_range": [
+              1.0,
+              2.0
+            ],
+            "survival_bonus": 5.0
+          }
+        }
+      }
+    ]
+  },
+  "env_params": {
+    "max_episode_steps": 400,
+    "exclude_current_positions_from_observation": false,
+    "terminate_when_unhealthy": false
+  },
+  "trials": 1,
+  "checkpoint_every": 250000,
+  "log_type": "summary",
+  "logs": "timestamp",
+  "save_trials": "all"
+}

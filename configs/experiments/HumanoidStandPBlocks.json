@@ -1,0 +1,39 @@
+{
+  "overrides_alg": {
+    "env": "Humanoid-v4",
+    "env_wrappers": [
+      {
+        "name": "HumanoidPlane",
+        "wrapper_params": {
+          "random_resets": false,
+          "fallen_start_probability": 0.25
+        }
+      }
+    ],
+    "total_steps": 1000000
+  },
+  "env_params": {
+    "exclude_current_positions_from_observation": false,
+    "terminate_when_unhealthy": false
+  },
+  "blocks": {
+    "lengths": [500],
+    "start_modes": ["StandP"],
+    "modes": [
+      {
+        "name": "StandP",
+        "task": "domains.Maze:StandP"
+      },
+      {
+        "name": "CrawlP",
+        "task": "domains.Maze:CrawlPosture"
+      }
+    ]
+  },
+  "trials": 1,
+  "checkpoint_every": 50000,
+  "configs": ["PostureSAC"],
+  "logs": "timestamp",
+  "log_type": "summary",
+  "save_trials": "best"
+}

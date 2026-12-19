@@ -1,0 +1,28 @@
+{
+  "configs": ["LocomotionSAC"],
+  "overrides_alg": {
+    "env_wrappers": [
+      {
+        "name": "HumanoidPlane",
+        "wrapper_params": {"random_resets": false, "random_heading": true}
+      },
+      {
+        "name": "LocomotionSubtask",
+        "wrapper_params": {
+          "task": "domains.Maze:Rotate",
+          "task_params": {"min_command": -1.5, "max_command": 1.5, "pivot_radius": 0.20, "drift_width": 0.30}
+        }
+      }
+    ]
+  },
+  "env_params": {
+    "max_episode_steps": 1000,
+    "exclude_current_positions_from_observation": false,
+    "terminate_when_unhealthy": false
+  },
+  "trials": 1,
+  "checkpoint_every": 250000,
+  "log_type": "summary",
+  "logs": "timestamp",
+  "save_trials": "all"
+}

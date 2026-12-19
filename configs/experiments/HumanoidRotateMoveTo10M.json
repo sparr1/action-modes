@@ -1,0 +1,12 @@
+{
+  "source_run": "/home/sparr/projects/action_modes/logs/HumanoidRotateMoveBonus5_2026-12-17_16-16-03",
+  "source_trial": "LocomotionSAC_0",
+  "checkpoint": "model:LocomotionSAC_0.zip",
+  "source_timesteps": 5000000,
+  "target_total_timesteps": 10000000,
+  "checkpoint_every": 250000,
+  "replay_refill": {
+    "actions": "stochastic_checkpoint_policy",
+    "transitions_before_updates": 10000
+  }
+}

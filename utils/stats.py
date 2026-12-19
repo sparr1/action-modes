@@ -84,7 +84,7 @@ def handle_trial(path, incl_reward = True, incl_obs = False, incl_act = False, i
                 with open(item) as f:
                     content = f.readlines()
                     for l in content:
-                        ep_name, stats = l.split(':')
+                        ep_name, stats = l.split(':', 1)
                         ep_number = int(ep_name.split('_')[1])
                         episodes.append(ep_number) #TODO: have we verified this is happening in order?
                         segments = stats.split(',')

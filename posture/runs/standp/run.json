@@ -1,0 +1,21 @@
+{
+  "phase": "stand",
+  "out": "runs/standp",
+  "steps": 250000,
+  "block": 200,
+  "blocks": null,
+  "envs": 8,
+  "buffer": 100000,
+  "warmup": 2048,
+  "updates": 1,
+  "seed": 55,
+  "checkpoint_every": 50000,
+  "device": "auto",
+  "start_from": null,
+  "evaluate": null,
+  "render": false,
+  "episodes": 8,
+  "threshold": 0.9,
+  "dwell": 20,
+  "collected_steps": 250000
+}

@@ -1,0 +1,41 @@
+{
+  "configs": ["HumSAC"],
+  "overrides_alg": {
+    "env": "Humanoid-v4",
+    "env_wrappers": [
+      {
+        "name": "HumanoidPlane",
+        "wrapper_params": {"random_resets": false, "use_native_reset": true, "fallen_start_probability": 0.0}
+      },
+      {
+        "name": "FixedSubtask",
+        "wrapper_params": {"task": "domains.Maze:StandP", "task_params": {"target_height": 1.27}}
+      }
+    ],
+    "seed": 55,
+    "device": "auto",
+    "alg_params": {
+      "policy": "MlpPolicy",
+      "seed": 55,
+      "device": "auto",
+      "verbose": 1,
+      "buffer_size": 1000000,
+      "learning_starts": 10000,
+      "batch_size": 128,
+      "gradient_steps": 50,
+      "train_freq": 50,
+      "learning_rate": 0.00005
+    },
+    "total_steps": 2500000
+  },
+  "env_params": {
+    "max_episode_steps": 400,
+    "exclude_current_positions_from_observation": false,
+    "terminate_when_unhealthy": false
+  },
+  "trials": 1,
+  "checkpoint_every": 250000,
+  "log_type": "summary",
+  "logs": "timestamp",
+  "save_trials": "all"
+}

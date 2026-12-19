@@ -19,6 +19,34 @@ from log import TrainingLogger
 
 # from utils.utils import *
 
+def build_domain(run_params, env_params=None):
+    """Build the physical environment once. A schedule wraps the completed wrapper stack."""
+    params = dict(env_params or {})
+    blocks = run_params.get("blocks")
+    wrappers = list(run_params.get("env_wrappers", ()))
+    if "env_wrapper" in run_params:
+        wrappers.append(run_params["env_wrapper"])
+    if blocks is not None:
+        from modes.blocks import TaskBlocks, block_horizon
+        if any(wrapper.get("name", "").split(":")[-1] == "Subtask" for wrapper in wrappers):
+            raise ValueError("Put the Subtask task specifications in blocks.modes and keep the physical env wrappers")
+        params["max_episode_steps"] = block_horizon(blocks["lengths"])
+
+    env = gym.make(run_params["env"], **params)
+    try:
+        for wrapper in wrappers:
+            name = wrapper.get("name", "")
+            if name.split(":")[-1] not in SUPPORTED_WRAPPERS:
+                raise ValueError(f"Unsupported environment wrapper {name!r}")
+            env = setup_wrapper(env, name, wrapper["wrapper_params"])
+        if blocks is not None:
+            env = TaskBlocks(env, **blocks)
+        return env
+    except Exception:
+        env.close()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description="action mode learning experiments")
     parser.add_argument('-r', '--run', help='config file for a run', required=True,)
@@ -80,7 +108,9 @@ def main():
             run_default_params = json.load(f)
         runtime_params[i].update(run_default_params.copy())
         print("config found. Replacing settings based on experiment configs.")
-        for override_key, override_value in experiment_params["overrides_alg"].items():
+        if "blocks" in experiment_params:
+            runtime_params[i]["blocks"] = experiment_params["blocks"]
+        for override_key, override_value in experiment_params.get("overrides_alg", {}).items():
             if override_key in run_default_params:
                 print("setting of",override_key,"currently at",run_default_params[override_key], "overriden to", override_value,".")
             else:
@@ -93,6 +123,7 @@ def main():
     # seed = experiment_params["seed"]
 
     if log_setting != "none":
+        skip = False
         experiment_log_dir = os.path.join(log_dir, f'{experiment_name}', '')
         if log_setting == "warn":
             if os.path.exists(experiment_log_dir):
@@ -113,7 +144,7 @@ def main():
             else:
                 skip = False
         if not skip:
-            os.mkdir(experiment_log_dir)
+            os.makedirs(experiment_log_dir)
             with open(experiment_log_dir+"settings.json", "w") as f:
                 json.dump(experiment_params, f, indent=2) #put the experiment json params next to the data which resulted from a run with those parameters
         else:
@@ -125,7 +156,7 @@ def main():
                 print("WARNING: experiment folder existed, but there was an issue reading the settings file. Proceeding with caution under the current settings.")
                 
 
-        if experiment_params["save_trials"] != None:
+        if save_trials_setting is not None or checkpoint_every:
             model_save_dir = os.path.join(experiment_log_dir, "models", "")
             if not os.path.exists(model_save_dir):
                 os.mkdir(model_save_dir)
@@ -134,7 +165,6 @@ def main():
             raise Exception("unsupported logging setting. Try none, overwrite, warn, or timestamp.")
         training_logger = TrainingLogger(log_info=log_info_setting, log_type = log_type_setting)
     
-    i
     ran_so_far = 0
 
     for i, run_params in enumerate(runtime_params, start = alg_ind):
@@ -143,29 +173,14 @@ def main():
         
         random.seed(run_params['seed']) #is it really correct to do this in the loop with the outer experiment seed?
         np.random.seed(run_params['seed'])
-        if "env_params" in experiment_params.keys():
-            domain = gym.make(run_params['env'], **experiment_params["env_params"])
-        else:
-            domain = gym.make(run_params['env']) #often overriden by experiment for consistency
-
-        #handle custom wrappers:
-        if "env_wrappers" in run_params:
-            for env_wrapper in run_params["env_wrappers"]: #wrappers will be applied first to last in the order of the list
-                if 'name' not in env_wrapper or env_wrapper['name'].split(':')[-1] not in SUPPORTED_WRAPPERS:
-                    raise Exception("wrappers misconfigured, or otherwise not currently supported")
-                wrapper_name = env_wrapper['name']
-                wrapper_params = env_wrapper['wrapper_params']
-                domain = setup_wrapper(domain, wrapper_name, wrapper_params)
-        
-        
-        if "env_wrapper" in run_params:
-            if 'name' not in run_params['env_wrapper'] or run_params['env_wrapper']['name'].split(':')[-1] not in SUPPORTED_WRAPPERS:
-                raise Exception("wrapper misconfigured, or otherwise not currently supported")
-            wrapper_name = run_params['env_wrapper']['name']
-            wrapper_params = run_params['env_wrapper']["wrapper_params"]
-        
-            domain = setup_wrapper(domain, wrapper_name, wrapper_params)
-            
+        domain = build_domain(run_params, experiment_params.get("env_params"))
+        alg_params = run_params["alg_params"]
+        if run_params.get("blocks") is not None and run_params["alg"].startswith("baselines/"):
+            alg_params = dict(alg_params)
+            if "device" in run_params:
+                alg_params.setdefault("device", run_params["device"])
+            if run_params.get("start_from"):
+                alg_params["start_from"] = run_params["start_from"]
 
         alg_name = run_params["alg"]
         
@@ -178,7 +193,18 @@ def main():
             if ran_so_far == num_runs:
                 print("completed running", num_runs, "trials!")
                 quit()
-            model, baseline, alg_name = initialize_alg(run_params["alg"], run_params["alg_params"], domain)
+            trial_params = alg_params
+            trial_settings = run_params
+            if run_params.get("blocks") is not None:
+                base_seed = alg_params.get("seed", run_params["seed"])
+                trial_seed = None if base_seed is None else base_seed + t
+                random.seed(trial_seed)
+                np.random.seed(trial_seed)
+                domain.seed_next_reset(trial_seed)
+                trial_settings = dict(run_params, trial_seed=trial_seed)
+                if run_params["alg"].startswith("baselines/"):
+                    trial_params = dict(alg_params, seed=trial_seed)
+            model, baseline, alg_name = initialize_alg(run_params["alg"], trial_params, domain)
             print(alg_name, "initialized.")
            
             if log_setting == "none":
@@ -193,7 +219,8 @@ def main():
                 else:
                     os.mkdir(trial_log_dir)
                 with open(os.path.join(trial_log_dir,"alg_settings.json"), "w") as f:
-                    json.dump(run_params, f, indent=2) #put the algorithm parameters next to the data which resulted from a trial using those params
+                    json.dump(trial_settings, f, indent=2)
+                training_logger.reset()
                 training_logger.set_log_dir(trial_log_dir)
                 model.set_logger(training_logger)
                 if checkpoint_every and baseline: #for now, we are only supporting checkpointing the baselines...
@@ -223,14 +250,14 @@ def main():
                     # with open(best_trial_score,"r") as f:
                     #     old_best_score = int(f.read())
                     #TODO: finish best trial score implementation
-                    training_logger.reset()
-                ran_so_far  += 1
+            ran_so_far += 1
 
                 # print("training count", callback.training_count)
                 # print("episode count", callback.episode_count)
                 # print("rollout count", callback.rollout_count)
                 # print("n_calls", callback.n_calls)
                 # print("num_timesteps", callback.num_timesteps)
-    
+        domain.close()
+
 if __name__ == '__main__':
    main()

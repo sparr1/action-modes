@@ -83,6 +83,7 @@ class TrainingLogger():
     #                     f"Total Reward = {total_reward}, "
     #                     f"Steps = {num_steps},\n")
     #     self.reset_episode()
+    @staticmethod
     def _json_default(value):
         if isinstance(value, np.ndarray):
             return value.tolist()
@@ -116,6 +117,10 @@ class TrainingLogger():
             counts = defaultdict(int)
             goals = {}
             for item in self.episode_info:
+                if isinstance(item, (tuple, list)):
+                    item = item[0] if item else None
+                if not isinstance(item, dict):
+                    continue
                 for key, value in item.items():
                     if key.startswith("desired"):
                         goals.setdefault(key, value)
@@ -130,6 +135,10 @@ class TrainingLogger():
                 fields.append(f"{label} = {value}")
             for key in sorted(totals.keys() - component_labels.keys()):
                 fields.append(f"Mean {key} = {totals[key] / counts[key]:.6g}")
+        fields.append(f"Steps = {self.episode_step_count}")
+        with open(self.summary_file, "a") as f:
+            f.write(f"{episode}: " + ", ".join(fields) + ",\n")
+        self.reset_episode()
 
     def on_step(self, data) -> bool:
         # Check that the `dones` local variable is defined

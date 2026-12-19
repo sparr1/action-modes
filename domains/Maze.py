@@ -2,6 +2,7 @@ import numpy as np
 import random as rnd
 import math
 
+from posture.humanoid_plane_task_info import crawl_posture_score, stand_posture_score
 from modes.tasks import Task
 from modes.classifier import SupportClassifier
 from utils.utils import q_rotate
@@ -664,19 +665,29 @@ class CrawlPosture(_CrawlTask):
         excess = max(0.0, value - target) / width
         return 1.0 / (1.0 + excess * excess)
 
-    def score_state(self, s):
-        ceiling = self._below(s["top_height"], self.top_height, self.ceiling_width)
-        fraction = min(1.0, max(0.0, s["trunk_clearance"] / self.trunk_height))
-        trunk = fraction * fraction * (3.0 - 2.0 * fraction)
-        hand = self._below(min(s["left_hand_clearance"], s["right_hand_clearance"]),
-                           self.limb_height, self.limb_width)
-        knee = self._below(min(s["left_knee_clearance"], s["right_knee_clearance"]),
-                           self.limb_height, self.limb_width)
-        posture = ceiling * trunk * (0.4 + 0.6 * hand * knee)
-        info = {key: value for key, value in s.items() if key.endswith("_clearance")}
-        info.update(top_height=s["top_height"], ceiling_score=ceiling, trunk_score=trunk,
-                    hand_score=hand, knee_score=knee, posture=posture)
-        return posture, info
+    def score_state(self, state):
+        return crawl_posture_score(state, self.top_height, self.trunk_height, self.limb_height,
+                                  self.ceiling_width, self.limb_width)
+
+
+class StandP(_CrawlTask):
+    """Acquire and hold an upright, foot-supported posture on the plane."""
+
+    def __init__(self, target_height=1.27, modify_obs=True):
+        super().__init__(modify_obs)
+        self.set_goal(target_height)
+
+    def set_goal(self, new_goal):
+        height = float(np.asarray(new_goal).item())
+        if not math.isfinite(height) or height <= 0:
+            raise ValueError("target_height must be finite and positive")
+        self.target_height = height
+
+    def get_goal(self):
+        return self.target_height
+
+    def score_state(self, state):
+        return stand_posture_score(state, self.target_height)
 
 
 class CrawlVelocity(_CrawlTask):

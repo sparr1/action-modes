@@ -1,0 +1,30 @@
+{
+    "overrides_alg":{
+        "seed": 55,
+        "device":"cuda",
+        "env":"Humanoid-v4", 
+        "env_wrappers": [{"name": "HumanoidPlane", "wrapper_params": {"random_resets": true,
+                                                                 "reset_map":[[1,1,1,1,1],[1,1,1,1,1],[1,1,1,1,1],[1,1,1,1,1],[1,1,1,1,1]],
+                                                                 "map_scale":4,
+                                                                 "position_noise_range":0.25
+                                                                }
+                         },
+                         {
+                            "name": "Subtask",
+                            "wrapper_params": {
+                              "task": "domains.Maze:Crawl",
+                              "task_params": {"desired_velocity": 0.5, "velocity_sigma": 0.25}
+                            }
+                          }
+                        ],
+        "total_steps": 2e6,
+        "episodes": null
+},
+    "env_params": {"max_episode_steps": 200,"render_mode":null, "exclude_current_positions_from_observation":false},
+    "trials": 1,
+    "checkpoint_every":250000,
+    "configs": ["HumSAC"],
+    "logs": "timestamp",
+    "log_type": "summary",
+    "save_trials": "best"
+}
