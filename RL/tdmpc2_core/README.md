@@ -66,10 +66,11 @@ keys, or Q decoding. Stacking cost is part of execution. A pure tensor compiler
 boundary works with the locked Torch/TensorDict versions; dependencies do not
 need an upgrade. Ordinary compilation settings continue to apply.
 
-LoRA, custom heads, and heterogeneous head layouts or modes use the existing
-loop path when they do not satisfy the dense vectorization contract. In
-particular, converting an inner critic to LoRA preserves its adapter equations
-and parameter ownership. Unsupported layouts are selected before execution;
+Custom heads and heterogeneous layouts or modes normally use the module loop.
+Frozen mean-action CUDA graph evaluation with `inner_critic_adaptation="lora_rl"`,
+`inner_cuda_graph=true` and `critic_ensemble_backend="vmap"` explicitly checks
+the LoRA heads before tracing and batches both the online and detached forwards.
+Dense training and ordinary LoRA execution keep their previous defaults. Unsupported layouts are selected before execution;
 runtime errors in a supported vmap path are not silently retried as loops.
 
 Ordinary dropout remains independent across heads (`randomness="different"`).
@@ -84,6 +85,28 @@ dependency checks still apply; selecting `"loop"` does not bypass those checks.
 Frozen-checkpoint research presets also accept this override. Inner-evaluation
 publication identities distinguish vmap results from loop results; historical
 artifacts without the field retain their loop identity.
+
+### Q10 LoRA latency benchmark
+
+Run `WANDB_MODE=disabled python slurm/benchmark_q10_lora.py --help` in the
+DMControl environment. Use a scheduled CUDA device, a seed-55 Humanoid Walk
+Q10 checkpoint from 300k decisions and the SHA-256 hashes of the weights and
+metadata. Run one fresh process per arm on the same GPU. The reference is
+`dense`. The `lora96` arm only changes the online critic adaptation and its
+execution. For `dense-batched`, `lora96-batched` and `lora16-batched`, dense
+heads also undergo eager structural checks so that tracing can batch them.
+The `lora96-uncompiled` control uses the same batching and CUDA graph as
+`lora96-batched` with Torch compilation disabled.
+
+Each arm uses the same eight encoded initial observations, 8 rounds, 128
+rollouts of horizon 3 per round, batch size 256 and 16 critic plus 4 actor
+updates per round. Solve timing excludes initialization, encoding and simulator
+stepping. Independent CUDA event probes measure the online forward, one full
+critic update (including target construction, backward, optimizer and target
+EMA) and target EMA alone. Target EMA is already included in update time.
+The probes run last on the disposable workspace. They do not measure return.
+LoRA changes the trainable parameters and uses AdamW for the adapters. Dense
+target EMA still uses the merged effective weights.
 
 ### Whole inner SAC CUDA graph
 

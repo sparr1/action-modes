@@ -135,3 +135,22 @@ def test_cuda_mean_graph_matches_control_and_resets_episode_rng(saved_execution)
     torch.testing.assert_close(action, first, rtol=0, atol=0)
     for agent, snapshot in zip(agents, before):
         assert_tree_close(outer_snapshot(agent), snapshot)
+
+
+def test_lora_graph_is_frozen_mean_only_and_requires_batched_heads():
+    engine = SimpleNamespace(
+        cfg=SimpleNamespace(inner_rounds=8, compile=True, compile_strict=True,
+                            inner_critic_adaptation="lora_rl", inner_cuda_graph=True,
+                            critic_ensemble_backend="vmap", inner_critic_target_initialization="online"),
+        device=torch.device("cuda"), _retrace_enabled=False, _active_trace=None,
+    )
+    validate_training_graph(engine, frozen_mean_evaluation=True)
+    with pytest.raises(ValueError, match="inner_critic_adaptation"):
+        validate_training_graph(engine)
+    for field, bad in (("critic_ensemble_backend", "loop"), ("inner_cuda_graph", False),
+                       ("inner_critic_target_initialization", "outer_target")):
+        prior = getattr(engine.cfg, field)
+        setattr(engine.cfg, field, bad)
+        with pytest.raises(ValueError, match=field):
+            validate_training_graph(engine, frozen_mean_evaluation=True)
+        setattr(engine.cfg, field, prior)

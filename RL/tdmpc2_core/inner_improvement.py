@@ -2273,6 +2273,10 @@ class InnerImprovementEngine(RetraceInnerMixin):
             and state.critic_target is None
         ):
             state.critic_target = self._new_critic_target(state.critic)
+        if (cfg.inner_critic_adaptation == "lora_rl" and getattr(cfg, "inner_cuda_graph", False)
+                and cfg.critic_ensemble_backend == "vmap"):
+            # Also covers the evaluator's ordinary unscored warmup action.
+            state.critic.enable_lora_vmap()
         if (
             state.critic_target is not None
             and bool(getattr(cfg, "compile", False))

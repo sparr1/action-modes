@@ -1,10 +1,9 @@
-"""Vectorized dense critic heads with ordinary ModuleList parameter ownership.
+"""Vectorized critic heads with ordinary ModuleList parameter ownership.
 
 Parameters are stacked differentiably on each call. They remain owned by the
 original modules, so optimizers, Polyak updates and state-dict keys are unchanged.
-The supported path is deliberately explicit: custom/LoRA layers, buffers,
-hooks, overridden instance forwards, and heterogeneous dropout modes use the
-caller's ordinary module loop instead of silently changing their behavior.
+Custom layers, buffers, hooks, overridden instance forwards and heterogeneous
+dropout modes are unsupported. Homogeneous LoRA-RL heads require explicit opt-in.
 """
 
 import torch
@@ -14,12 +13,12 @@ from torch.nn import functional as F
 from torch.nn.modules import module as module_hooks
 
 
-def _layer_spec(layer, normed_linear_type):
+def _layer_spec(layer, normed_linear_type, adapter=None):
     if type(layer) not in (nn.Linear, normed_linear_type):
         return None
     base = (layer.in_features, layer.out_features, layer.bias is not None)
     if type(layer) is nn.Linear:
-        return (*base, None)
+        return (*base, None, adapter)
     if type(layer.act) not in (nn.Mish, nn.Identity) or type(layer.ln) is not nn.LayerNorm:
         return None
     if layer.dropout is not None and type(layer.dropout) is not nn.Dropout:
@@ -30,10 +29,22 @@ def _layer_spec(layer, normed_linear_type):
             type(layer.act) is nn.Mish,
             0.0 if dropout is None else dropout.p,
             False if dropout is None else dropout.training)
-    return (*base, norm)
+    return (*base, norm, adapter)
 
 
-def ensemble_vmap_spec(modules, normed_linear_type):
+def _lora_layer_spec(layer, normed_linear_type):
+    # LoRA depends on layers.Ensemble, so import only for the opt-in path.
+    from .lora import LoRARLLinear, LoRARLNormedLinear
+
+    if type(layer) not in (LoRARLLinear, LoRARLNormedLinear):
+        return _layer_spec(layer, normed_linear_type)
+    expected = nn.Linear if type(layer) is LoRARLLinear else normed_linear_type
+    if type(layer.base) is not expected or layer.base.weight.requires_grad:
+        return None
+    return _layer_spec(layer.base, normed_linear_type, adapter=(layer.rank, layer.scaling))
+
+
+def ensemble_vmap_spec(modules, normed_linear_type, *, preflight=None):
     """Return functional specifications, or None for the explicit loop path.
 
     This check runs before any tensor work or random draws. Exceptions from a
@@ -44,14 +55,20 @@ def ensemble_vmap_spec(modules, normed_linear_type):
             or module_hooks._global_forward_pre_hooks or module_hooks._global_backward_hooks
             or module_hooks._global_backward_pre_hooks):
         return None
+    layer_spec = _lora_layer_spec if preflight == "lora" else _layer_spec
+    # Dynamo 2.3 does not retain bound-method identity while tracing. Only
+    # opt-in ensembles that checked these methods eagerly may skip that check.
+    check_forward = preflight is None or not torch.compiler.is_compiling()
     specifications = None
     for head in modules:
         if type(head) is not nn.Sequential or len(head) == 0:
             return None
         if tuple(head._modules) != tuple(str(index) for index in range(len(head))):
             return None
-        specs = tuple(_layer_spec(layer, normed_linear_type) for layer in head)
+        specs = tuple(layer_spec(layer, normed_linear_type) for layer in head)
         if any(spec is None for spec in specs):
+            return None
+        if preflight == "lora" and not any(spec[-1] is not None for spec in specs):
             return None
         if specifications is not None and specifications != specs:
             return None
@@ -61,7 +78,7 @@ def ensemble_vmap_spec(modules, normed_linear_type):
         for module in head.modules():
             if (module._forward_hooks or module._forward_pre_hooks or module._backward_hooks
                     or module._backward_pre_hooks
-                    or getattr(module.forward, "__func__", None) is not type(module).forward):
+                    or (check_forward and getattr(module.forward, "__func__", None) is not type(module).forward)):
                 return None
     return specifications
 
@@ -137,10 +154,18 @@ def _tensor_mlp_vmap(parameters, inputs, specifications, head_inputs):
     # behind this boundary. All tensor dependencies are explicit arguments;
     # there are no hidden module parameters, buffers, or tensor closures.
     def head_forward(params, x):
-        for index, (_, _, bias, norm) in enumerate(specifications):
+        for index, (_, _, bias, norm, adapter) in enumerate(specifications):
             prefix = str(index) + "."
+            # Keep both projections low rank. Vmap batches the head GEMMs
+            # without materializing B @ A or differentiating frozen kernels.
+            if adapter is not None:
+                _, scale = adapter
+                delta = F.linear(F.linear(x, params[prefix + "lora_A"]), params[prefix + "lora_B"])
+                prefix += "base."
             x = F.linear(x, params[prefix + "weight"],
                          params[prefix + "bias"] if bias else None)
+            if adapter is not None:
+                x = x + scale * delta
             if norm is not None:
                 shape, eps, ln_weight, ln_bias, mish, dropout, training = norm
                 if dropout:

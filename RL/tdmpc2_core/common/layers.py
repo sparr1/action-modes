@@ -38,8 +38,10 @@ class Ensemble(nn.Module):
 
 	Parameters remain in an ordinary ModuleList for checkpoint compatibility.
 	The vmap backend batches supported dense heads without changing ownership;
-	custom heads and LoRA adapters retain their ordinary module execution.
+	custom heads use their module loop. LoRA-RL batching is opt-in per instance.
 	"""
+
+	_vmap_preflight = None
 
 	def __init__(self, modules, *, backend="loop", **kwargs):
 		super().__init__()
@@ -63,6 +65,8 @@ class Ensemble(nn.Module):
 		state = super().__getstate__()
 		state["_compiled_forward"] = None
 		state["_compiled_detached_forward"] = None
+		# Dense targets are deep copies of adapted critics with adapters removed.
+		state.pop("_vmap_preflight", None)
 		return state
 
 	def __setstate__(self, state):
@@ -103,9 +107,35 @@ class Ensemble(nn.Module):
 			_DETACHED_PARAMETER_VIEWS.pop(module, None)
 		return result
 
+	def enable_lora_vmap(self):
+		"""Preflight fixed LoRA-RL heads for strict batched execution."""
+		return self._enable_checked_vmap("lora")
+
+	def enable_dense_vmap(self):
+		"""Preflight fixed dense heads for strict batched execution."""
+		return self._enable_checked_vmap("dense")
+
+	def _enable_checked_vmap(self, kind):
+		if self._vmap_preflight == kind:
+			return self
+		if torch.compiler.is_compiling():
+			raise RuntimeError("Run critic vmap preflight eagerly, before compilation.")
+		if self._backend != "vmap" or ensemble_vmap_spec(self.modules_list, NormedLinear, preflight=kind) is None:
+			raise ValueError(f"Expected homogeneous {kind} heads and the vmap backend.")
+		if self._compiled_forward is not None or self._compiled_detached_forward is not None:
+			raise RuntimeError("Enable checked vmap before compiling the first critic forward.")
+		self._vmap_preflight = kind
+		return self
+
+	def _vmap_spec(self):
+		spec = ensemble_vmap_spec(self.modules_list, NormedLinear, preflight=self._vmap_preflight)
+		if self._vmap_preflight is not None and spec is None:
+			raise ValueError(f"Expected homogeneous {self._vmap_preflight} heads after vmap preflight.")
+		return spec
+
 	def _forward_eager(self, *args, **kwargs):
 		if self._backend == "vmap" and len(args) == 1 and not kwargs:
-			spec = ensemble_vmap_spec(self.modules_list, NormedLinear)
+			spec = self._vmap_spec()
 			if spec is not None:
 				return vectorized_forward(self.modules_list, args[0], spec)
 		return torch.stack([m(*args, **kwargs) for m in self.modules_list], dim=0)
@@ -119,7 +149,7 @@ class Ensemble(nn.Module):
 		if inputs.ndim < 2 or inputs.shape[0] != len(self.modules_list):
 			raise ValueError("Independent inputs require one leading row per critic head.")
 		if self._backend == "vmap":
-			spec = ensemble_vmap_spec(self.modules_list, NormedLinear)
+			spec = self._vmap_spec()
 			if spec is not None:
 				return vectorized_forward(self.modules_list, inputs, spec, head_inputs=True)
 		return torch.stack([module(inputs[index]) for index, module in enumerate(self.modules_list)], dim=0)
@@ -224,7 +254,7 @@ class Ensemble(nn.Module):
 	def _forward_detached_eager(self, *args, **kwargs):
 		"""Evaluate Qs with frozen Q parameters while preserving input gradients."""
 		if self._backend == "vmap" and len(args) == 1 and not kwargs:
-			spec = ensemble_vmap_spec(self.modules_list, NormedLinear)
+			spec = self._vmap_spec()
 			if spec is not None:
 				return vectorized_forward(self.modules_list, args[0], spec, detached=True)
 		compiling = (

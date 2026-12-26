@@ -12,6 +12,8 @@ PROTOCOL = "frozen_mean_cuda_graph_v1"
 class MeanActionGraph(WholeInnerGraph):
     """Keep stochastic imagined learning and execute the final actor mean."""
 
+    _frozen_mean_evaluation = True
+
     def _solve(self):
         return self._engine_act(self.root, collect_diagnostics=False, eval_mode=True)
 

@@ -33,7 +33,7 @@ class _GraphRNG:
         raise RuntimeError("Experimental graph RNG cannot serialize a native AMBI checkpoint.")
 
 
-def validate_graph_workload(engine):
+def validate_graph_workload(engine, *, frozen_mean_evaluation=False):
     """Reject dynamic or persistent protocols instead of silently changing them."""
     cfg = engine.cfg
     expected = {
@@ -45,6 +45,11 @@ def validate_graph_workload(engine):
         "inner_actor_writeback_coef": 0.0, "inner_critic_writeback_coef": 0.0,
         "critic_value_mode": "single", "inner_horizon_conditioning": "none",
     }
+    # LoRA uses a different optimizer and random reset. Restrict this new
+    # graph path to frozen mean evaluation, never existing training lineages.
+    if frozen_mean_evaluation and getattr(cfg, "inner_critic_adaptation", "clone") == "lora_rl":
+        expected.update(inner_critic_adaptation="lora_rl", critic_ensemble_backend="vmap",
+                        inner_cuda_graph=True, inner_critic_target_initialization="online")
     expected.update({f"inner_{name}_scope": "action" for name in (
         "actor", "critic", "temperature", "replay", "actor_optimizer",
         "critic_optimizer", "temperature_optimizer",
@@ -91,8 +96,10 @@ class WholeInnerGraph:
     The returned tensors are overwritten by the next invocation.
     """
 
+    _frozen_mean_evaluation = False
+
     def __init__(self, engine, root, *, capture=True, seed=8173, warmup=3, return_behavior_policy=False):
-        validate_graph_workload(engine)
+        validate_graph_workload(engine, frozen_mean_evaluation=self._frozen_mean_evaluation)
         if engine.device.type != "cuda" or root.device.type != "cuda":
             raise ValueError("WholeInnerGraph requires a CUDA engine and CUDA root.")
         if root.ndim != 2 or root.shape[0] != 1:
@@ -220,7 +227,7 @@ _TRAINING_PROTOCOL = "isolated_cuda_graph_with_native_diagnostics_v1"
 
 def validate_training_graph(engine, *, frozen_mean_evaluation=False):
     """Validate fresh K1 graphs, with saved mean execution allowed for evaluation."""
-    validate_graph_workload(engine)
+    validate_graph_workload(engine, frozen_mean_evaluation=frozen_mean_evaluation)
     for key, expected in {
         "obs": "state", "inner_solve_interval": 1,
         "inner_execution_policy_source": "primary",
