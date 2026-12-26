@@ -5,7 +5,7 @@ import pytest
 
 from slurm.humanoid_walk_ablation import (
     DMC_POSTTANH_TASKS, DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
-    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_ROLLOUT_SWEEP_MATRIX,
+    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_Q10_GRID_MATRIX, WALK_ROLLOUT_SWEEP_MATRIX,
     expected_workload, main, validate_checkpoint, validate_dmc_posttanh_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
@@ -140,6 +140,65 @@ def test_dmc_q10_requires_the_trained_reductions(checkpoint):
     checkpoint = q10_checkpoint(checkpoint, task, seed, inner_q_target_reduction="min_pair")
     with pytest.raises(ValueError, match="Q10 inner_q_target_reduction='min_all'"):
         validate_dmc_posttanh_checkpoint(*checkpoint, task=task, training_seed=seed, q10=True)
+
+
+@pytest.mark.parametrize("seed", [55, 56, 57])
+def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed):
+    task = "humanoid-walk"
+    weight, weight_hash, metadata_hash = q10_checkpoint(checkpoint, task, seed)
+    source = f"entity/ambi/{task}-{seed}"
+    expected = {f"j{j}-c{c}-a{a}": (j, c, a) for j, c, a in product((2, 4, 8), (4, 8, 12, 16), (1, 2, 4))}
+    main(["--walk-q10-grid", "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(expected)
+    main([
+        "--walk-q10-grid", "--task", task, "--preflight", "--training-seed", str(seed), "--source-run", source,
+        "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+    ])
+    assert json.loads(capsys.readouterr().out) == {
+        "checkpoint_step": 1_000_000, "source_run": source, "training_seed": seed, "task": task,
+        "settings": list(expected),
+    }
+    context = validate_dmc_posttanh_checkpoint(
+        weight, weight_hash, metadata_hash, task=task, training_seed=seed, q10=True,
+    )
+    matrix = load_preset_matrix(WALK_Q10_GRID_MATRIX)
+    assert matrix["comparisons"]["ablation"]["reference"] == "j8-c16-a4"
+    assert list(matrix["comparisons"]["ablation"]["variants"]) == list(expected)
+    baseline = resolve_preset(MATRIX, "ablation/j8", checkpoint_context=context)
+    for setting, (j, c, a) in expected.items():
+        resolved = resolve_preset(
+            WALK_Q10_GRID_MATRIX, f"ablation/{setting}", matrix=matrix, checkpoint_context=context,
+        )
+        assert {k: v for k, v in resolved["evaluation"].items() if k != "default_presets"} == baseline["evaluation"]
+        params = resolved["algorithm_config"]["alg_params"]
+        assert params == {
+            **baseline["algorithm_config"]["alg_params"], "inner_rounds": j,
+            "inner_critic_updates_per_round": c, "inner_actor_updates_per_round": a,
+        }
+        assert expected_workload(params) == {
+            "inner_rounds": j, "inner_model_steps": j * 128 * 3,
+            "inner_critic_optimizer_steps": j * c, "inner_actor_optimizer_steps": j * a,
+            "inner_cuda_graph_used": 1, "inner_compile_fallback": 0,
+        }
+
+
+def test_walk_q10_grid_rejects_other_tasks_steps_and_sweeps():
+    for extra in (["--task", "humanoid-run"], ["--task", "dog-trot"], ["--checkpoint-step", "500000"],
+                  ["--dmc-q10-sweep"], ["--walk-factorial-grid"]):
+        with pytest.raises(SystemExit, match="2"):
+            main(["--walk-q10-grid", "--list-settings", *extra])
+
+
+@pytest.mark.parametrize("overrides", [None, {"obs": "rgb"}, {"inner_batch_size": 128}, {"num_q": 5}])
+def test_walk_q10_grid_rejects_incompatible_checkpoints(checkpoint, overrides):
+    if overrides is not None:
+        checkpoint = q10_checkpoint(checkpoint, "humanoid-walk", 55, **overrides)
+    weight, weight_hash, metadata_hash = checkpoint
+    with pytest.raises(ValueError, match="Q10"):
+        main([
+            "--walk-q10-grid", "--preflight", "--training-seed", "55", "--source-run", "entity/ambi/walk",
+            "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+        ])
 
 
 @pytest.mark.parametrize("task,seed", zip(DMC_POSTTANH_TASKS, (55, 56, 57, 55, 56, 57, 55)))
@@ -386,16 +445,18 @@ def test_humanoid_walk_rollout_sweep_preserves_reference_and_retains_all_rollout
         assert 8 * n * 3 <= capacity
 
 
-@pytest.mark.parametrize("setting", ["j0", "j12", "c0", "h1", "h5"])
-@pytest.mark.parametrize("q10", [False, True])
-def test_validation_requires_requested_workload_and_complete_stream(setting, checkpoint, q10):
+@pytest.mark.parametrize("matrix_path,setting,q10", [
+    *product([MATRIX], ["j0", "j12", "c0", "h1", "h5"], [False, True]),
+    (WALK_Q10_GRID_MATRIX, "j4-c12-a2", True),
+])
+def test_validation_requires_requested_workload_and_complete_stream(matrix_path, setting, checkpoint, q10):
     if q10:
         task, seed = "humanoid-walk", 55
         checkpoint = q10_checkpoint(checkpoint, task, seed)
         context = validate_dmc_posttanh_checkpoint(*checkpoint, task=task, training_seed=seed, q10=True)
     else:
         context = validate_checkpoint(*checkpoint)
-    resolved = resolve_preset(MATRIX, f"ablation/{setting}", checkpoint_context=context)
+    resolved = resolve_preset(matrix_path, f"ablation/{setting}", checkpoint_context=context)
     parameters = resolved["algorithm_config"]["alg_params"]
     sampling = consecutive_protocol(resolved["evaluation"])
     episodes = [{
@@ -404,7 +465,7 @@ def test_validation_requires_requested_workload_and_complete_stream(setting, che
         "model_metrics": expected_workload(parameters),
     } for ep in range(10)]
     payload = {
-        "checkpoint_sha256": checkpoint[1], "matrix_sha256": _file_digest(MATRIX),
+        "checkpoint_sha256": checkpoint[1], "matrix_sha256": _file_digest(matrix_path),
         "deterministic_execution": True,
         "results": [{
             "selector": f"ablation/{setting}", "execution_action": "mean", "outer_state_unchanged": True,
@@ -415,17 +476,26 @@ def test_validation_requires_requested_workload_and_complete_stream(setting, che
             ),
         }],
     }
-    validate_result(payload, resolved, checkpoint[1], sampling, 500)
+    def validate():
+        validate_result(payload, resolved, checkpoint[1], sampling, 500, matrix_path=matrix_path)
+
+    validate()
+    if matrix_path == WALK_Q10_GRID_MATRIX:
+        config = payload["results"][0]["resolved_config"]
+        config["inner_batch_size"] = 128
+        with pytest.raises(ValueError, match="inner_batch_size"):
+            validate()
+        config["inner_batch_size"] = 256
     if q10:
         result = payload["results"][0]
         result["resolved_config"]["inner_q_actor_reduction"] = "mean_pair"
         with pytest.raises(ValueError, match="preserve all ten trained critic heads and Q10 reductions"):
-            validate_result(payload, resolved, checkpoint[1], sampling, 500)
+            validate()
         result["resolved_config"]["inner_q_actor_reduction"] = "mean_all"
         result["critic_spec"]["num_q"] = 5
         with pytest.raises(ValueError, match="preserve all ten trained critic heads and Q10 reductions"):
-            validate_result(payload, resolved, checkpoint[1], sampling, 500)
+            validate()
         result["critic_spec"]["num_q"] = 10
     episodes[-1]["model_metrics"]["inner_compile_fallback"] = 1
     with pytest.raises(ValueError, match="inner_compile_fallback"):
-        validate_result(payload, resolved, checkpoint[1], sampling, 500)
+        validate()

@@ -372,12 +372,19 @@ than waiting for training or the whole array to finish. Publishers verify all
 Use `slurm/humanoid_walk_ablation.py --dmc-q10-sweep` for the iteration, critic
 update, and actor update sweeps on the seven Humanoid and Dog tasks. Use
 `--dmc-q10-horizon` for the H=1, 3, and 5 sweep on Humanoid Walk, Run, and Stand.
-Both modes take a final 1M-decision Q10 checkpoint for training seed 55, 56, or
+For Humanoid Walk, `--walk-q10-grid` crosses 2, 4, or 8 iterations with
+4, 8, 12, or 16 critic updates and 1, 2, or 4 actor updates per iteration.
+The [36-setting grid](ambi_humanoid_walk_q10_1m_factorial_grid.json) uses
+`--setting j8-c16-a4` as the reference. Eight settings per seed overlap the
+one-axis sweep. Reuse matching results after checking the checkpoint, resolved
+budget and episode protocol.
+
+All three modes take a final 1M-decision Q10 checkpoint for training seed 55, 56, or
 57, its W&B source run, and SHA-256 hashes for the weights and sidecar. Use
 `--list-settings` to see the selector names and `--preflight` to verify inputs
 without CUDA.
 
-The shared matrix uses one fresh inner solve per real decision, 128 imagined
+Each matrix uses one fresh inner solve per real decision, 128 imagined
 rollouts per iteration, and action-local replay with capacity for 5,120 transitions.
 The nonswept reference uses eight iterations, horizon three, 16 critic updates,
 and four actor updates per iteration. Both the outer and inner Q10 critics

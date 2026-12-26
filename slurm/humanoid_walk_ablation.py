@@ -22,6 +22,7 @@ DOG_TROT_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_ablations.json
 DOG_TROT_FACTORIAL_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_ablations.json"
 DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_grid.json"
 WALK_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_factorial_grid.json"
+WALK_Q10_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_q10_1m_factorial_grid.json"
 WALK_ROLLOUT_SWEEP_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_rollout_sweep.json"
 WALK_GRID_CHECKPOINTS = {
     55: (
@@ -116,6 +117,7 @@ def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha
             or run.get("seed") != training_seed
             or run["env"] != "DMControl-v0" or run["alg"] != "AMBITDMPC2/AMBITDMPC2"
             or env.get("task") != task or env.get("obs", "state") != "state"
+            or parameters.get("obs", "state") != "state"
             or not matching_name
             or parameters.get("inner_execution_action") != "policy_sample"
             or parameters.get("num_q") != (10 if q10 else 5) or parameters.get("train_unroll_horizon") != 3
@@ -178,6 +180,11 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
                 or config["inner_replay_capacity"] != parameters["inner_replay_capacity"]
                 or config["inner_solve_interval"] != 1):
             raise ValueError("Expected one strict compiled vmap graph replay per decision with action-local replay.")
+        if matrix_path == WALK_Q10_GRID_MATRIX:
+            for key in ("inner_rounds", "inner_rollout_horizon", "inner_rollouts_per_round", "inner_batch_size",
+                        "inner_critic_updates_per_round", "inner_actor_updates_per_round", "inner_cuda_graph"):
+                if config.get(key) != parameters[key]:
+                    raise ValueError(f"Humanoid Walk Q10 grid mismatch for {key}.")
     elif result.get("graph_replays", 0) or config["inner_operator"] != "none":
         raise ValueError("J0 must execute only the frozen policy prior.")
     workload = expected_workload(parameters)
@@ -199,6 +206,7 @@ def main(argv=None):
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
+    factorial.add_argument("--walk-q10-grid", action="store_true", help="Select the 36 final Humanoid Walk Q10 grid settings.")
     factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
     factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
@@ -217,8 +225,10 @@ def main(argv=None):
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
     dmc_horizon = args.dmc_posttanh_horizon or args.dmc_q10_horizon
-    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon
-    dmc_sweep = args.dmc_posttanh_sweep or args.dmc_q10_sweep or dmc_horizon
+    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon or args.walk_q10_grid
+    dmc_sweep = args.dmc_posttanh_sweep or dmc_q10 or dmc_horizon
+    if args.walk_q10_grid and args.task != "humanoid-walk":
+        parser.error("--walk-q10-grid requires --task humanoid-walk.")
     if dmc_horizon and args.task not in HUMANOID_TASKS:
         flag = "--dmc-q10-horizon" if dmc_q10 else "--dmc-posttanh-horizon"
         parser.error(f"{flag} requires a Humanoid task.")
@@ -231,7 +241,7 @@ def main(argv=None):
     if dmc_sweep:
         if args.checkpoint_step != STEP:
             parser.error("The DMC post-tanh sweep requires the 1000000 checkpoint.")
-        matrix_path = MATRIX
+        matrix_path = WALK_Q10_GRID_MATRIX if args.walk_q10_grid else MATRIX
     elif walk_sweep:
         if args.task != "humanoid-walk" or args.checkpoint_step != STEP or args.training_seed is None:
             parser.error("Humanoid Walk sweeps require --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
@@ -248,7 +258,7 @@ def main(argv=None):
     if dmc_horizon:
         reference = matrix["comparisons"]["ablation"]["reference"]
         settings = ["h1", reference, "h5"]
-    elif dog_factorial or walk_sweep:
+    elif dog_factorial or walk_sweep or args.walk_q10_grid:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
