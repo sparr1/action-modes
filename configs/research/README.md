@@ -367,7 +367,7 @@ same array ID. Results and progress panels update after each checkpoint rather
 than waiting for training or the whole array to finish. Publishers verify all
 16 points before exiting. No recurring agent is required.
 
-## Final DMC Q10 refinement ablations
+## DMC Q10 refinement ablations
 
 Use `slurm/humanoid_walk_ablation.py --dmc-q10-sweep` for the iteration, critic
 update, and actor update sweeps on the seven Humanoid and Dog tasks. Use
@@ -375,14 +375,20 @@ update, and actor update sweeps on the seven Humanoid and Dog tasks. Use
 For Humanoid Walk, `--walk-q10-grid` crosses 2, 4, or 8 iterations with
 4, 8, 12, or 16 critic updates and 1, 2, or 4 actor updates per iteration.
 The [36-setting grid](ambi_humanoid_walk_q10_1m_factorial_grid.json) uses
-`--setting j8-c16-a4` as the reference. Eight settings per seed overlap the
+`--setting j8-c16-a4` as the reference. At 1M, eight settings per seed overlap the
 one-axis sweep. Reuse matching results after checking the checkpoint, resolved
 budget and episode protocol.
 
-All three modes take a final 1M-decision Q10 checkpoint for training seed 55, 56, or
+All three modes default to a 1M-decision Q10 checkpoint for training seed 55, 56, or
 57, its W&B source run, and SHA-256 hashes for the weights and sidecar. Use
 `--list-settings` to see the selector names and `--preflight` to verify inputs
 without CUDA.
+
+Only `--walk-q10-grid` also accepts `--checkpoint-step 300000`. Pass this
+option to both preflight and evaluation, with the weights and sidecar from
+300,000 training decisions. The grid uses the same matrix and episode protocol
+at both steps. Keep separate output directories for each checkpoint, training
+seed and setting.
 
 Each matrix uses one fresh inner solve per real decision, 128 imagined
 rollouts per iteration, and action-local replay with capacity for 5,120 transitions.

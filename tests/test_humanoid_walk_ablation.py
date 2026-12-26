@@ -90,10 +90,11 @@ def test_checkpoint_hash_must_match(checkpoint):
         validate_checkpoint(weight, "0" * 64, metadata_hash)
 
 
-def q10_checkpoint(checkpoint, task, seed, **overrides):
+def q10_checkpoint(checkpoint, task, seed, *, step=1_000_000, **overrides):
     weight, weight_hash, _ = checkpoint
     sidecar = weight.with_suffix(weight.suffix + ".metadata.json")
     metadata = json.loads(sidecar.read_text())
+    metadata["checkpoint"].update(step=step, episode=step // 500)
     run = metadata["trial_run_params"]
     run["name"] = f"ambi_{task.replace('-', '_')}_mrsq_q10_seed{seed}"
     run["seed"] = seed
@@ -143,23 +144,27 @@ def test_dmc_q10_requires_the_trained_reductions(checkpoint):
 
 
 @pytest.mark.parametrize("seed", [55, 56, 57])
-def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed):
+@pytest.mark.parametrize("step", [300_000, 1_000_000])
+def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed, step):
     task = "humanoid-walk"
-    weight, weight_hash, metadata_hash = q10_checkpoint(checkpoint, task, seed)
+    weight, weight_hash, metadata_hash = q10_checkpoint(checkpoint, task, seed, step=step)
     source = f"entity/ambi/{task}-{seed}"
     expected = {f"j{j}-c{c}-a{a}": (j, c, a) for j, c, a in product((2, 4, 8), (4, 8, 12, 16), (1, 2, 4))}
-    main(["--walk-q10-grid", "--list-settings"])
+    grid_args = ["--walk-q10-grid"]
+    if step != 1_000_000:
+        grid_args.extend(["--checkpoint-step", str(step)])
+    main([*grid_args, "--list-settings"])
     assert capsys.readouterr().out.splitlines() == list(expected)
     main([
-        "--walk-q10-grid", "--task", task, "--preflight", "--training-seed", str(seed), "--source-run", source,
+        *grid_args, "--task", task, "--preflight", "--training-seed", str(seed), "--source-run", source,
         "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
     ])
     assert json.loads(capsys.readouterr().out) == {
-        "checkpoint_step": 1_000_000, "source_run": source, "training_seed": seed, "task": task,
+        "checkpoint_step": step, "source_run": source, "training_seed": seed, "task": task,
         "settings": list(expected),
     }
     context = validate_dmc_posttanh_checkpoint(
-        weight, weight_hash, metadata_hash, task=task, training_seed=seed, q10=True,
+        weight, weight_hash, metadata_hash, task=task, training_seed=seed, q10=True, step=step,
     )
     matrix = load_preset_matrix(WALK_Q10_GRID_MATRIX)
     assert matrix["comparisons"]["ablation"]["reference"] == "j8-c16-a4"
@@ -187,6 +192,26 @@ def test_walk_q10_grid_rejects_other_tasks_steps_and_sweeps():
                   ["--dmc-q10-sweep"], ["--walk-factorial-grid"]):
         with pytest.raises(SystemExit, match="2"):
             main(["--walk-q10-grid", "--list-settings", *extra])
+
+
+@pytest.mark.parametrize("flag", [
+    "--dmc-q10-sweep", "--dmc-q10-horizon", "--dmc-posttanh-sweep", "--dmc-posttanh-horizon",
+    "--walk-factorial-grid", "--walk-rollout-sweep",
+])
+def test_intermediate_checkpoint_is_exclusive_to_walk_q10_grid(flag):
+    with pytest.raises(SystemExit, match="2"):
+        main([flag, "--training-seed", "55", "--checkpoint-step", "300000", "--list-settings"])
+
+
+@pytest.mark.parametrize("actual,requested", [(300_000, 1_000_000), (1_000_000, 300_000)])
+def test_walk_q10_grid_requires_the_requested_checkpoint_step(checkpoint, actual, requested):
+    weight, weight_hash, metadata_hash = q10_checkpoint(checkpoint, "humanoid-walk", 55, step=actual)
+    with pytest.raises(ValueError, match=f"checkpoint at {requested:,}"):
+        main([
+            "--walk-q10-grid", "--preflight", "--training-seed", "55", "--source-run", "entity/ambi/walk",
+            "--checkpoint", str(weight), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+            "--checkpoint-step", str(requested),
+        ])
 
 
 @pytest.mark.parametrize("overrides", [None, {"obs": "rgb"}, {"inner_batch_size": 128}, {"num_q": 5}])

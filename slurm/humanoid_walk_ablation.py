@@ -43,6 +43,7 @@ WALK_GRID_CHECKPOINTS = {
 }
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
+WALK_Q10_GRID_STEPS = (300_000, STEP)
 HUMANOID_TASKS = ("humanoid-walk", "humanoid-run", "humanoid-stand")
 DMC_POSTTANH_TASKS = (*HUMANOID_TASKS, "dog-walk", "dog-trot", "dog-run", "dog-stand")
 CAMPAIGNS = {
@@ -105,7 +106,12 @@ def validate_checkpoint(
     return context
 
 
-def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed, q10=False):
+def validate_dmc_posttanh_checkpoint(
+    checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed, q10=False, step=STEP,
+):
+    allowed_steps = WALK_Q10_GRID_STEPS if q10 and task == "humanoid-walk" else (STEP,)
+    if step not in allowed_steps:
+        raise ValueError(f"Unsupported {task} ablation checkpoint step: {step}.")
     context = _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256)
     run = context.trial_run_params
     env = context.experiment_params["env_params"]
@@ -113,7 +119,7 @@ def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha
     name = run.get("name", "")
     preset = "Q10 actor mean / target min" if q10 else "post-tanh sampled"
     matching_name = "mrsq_q10" in name if q10 else "posttanh" in name and "outer_adapt" in name
-    if (context.metadata["checkpoint"]["step"] != STEP
+    if (context.metadata["checkpoint"]["step"] != step
             or run.get("seed") != training_seed
             or run["env"] != "DMControl-v0" or run["alg"] != "AMBITDMPC2/AMBITDMPC2"
             or env.get("task") != task or env.get("obs", "state") != "state"
@@ -123,7 +129,7 @@ def validate_dmc_posttanh_checkpoint(checkpoint, checkpoint_sha256, metadata_sha
             or parameters.get("num_q") != (10 if q10 else 5) or parameters.get("train_unroll_horizon") != 3
             or parameters.get("inner_rounds") != 8 or parameters.get("inner_rollout_horizon") != 3
             or parameters.get("inner_rollouts_per_round") != 128):
-        raise ValueError(f"Expected the seed-{training_seed} {preset} {task} state checkpoint at {STEP:,}.")
+        raise ValueError(f"Expected the seed-{training_seed} {preset} {task} state checkpoint at {step:,}.")
     if q10:
         for key, expected in Q10_TRAINING_PROFILE.items():
             if parameters.get(key) != expected:
@@ -206,7 +212,8 @@ def main(argv=None):
     factorial.add_argument("--factorial", action="store_true", help="Select the four 1M Dog Trot factorial settings.")
     factorial.add_argument("--factorial-grid", action="store_true", help="Select the 16 new 1M Dog Trot grid settings.")
     factorial.add_argument("--walk-factorial-grid", action="store_true", help="Select the 27 1M Humanoid Walk grid settings.")
-    factorial.add_argument("--walk-q10-grid", action="store_true", help="Select the 36 final Humanoid Walk Q10 grid settings.")
+    factorial.add_argument("--walk-q10-grid", action="store_true",
+                           help="Select 36 Humanoid Walk Q10 settings at 1000000 (default) or 300000 decisions.")
     factorial.add_argument("--walk-rollout-sweep", action="store_true", help="Select the 1M Humanoid Walk rollout sweep.")
     factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
@@ -238,10 +245,14 @@ def main(argv=None):
         parser.error("--source-run requires a DMC post-tanh sweep.")
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if dmc_sweep:
+    if args.walk_q10_grid:
+        if args.checkpoint_step not in WALK_Q10_GRID_STEPS:
+            parser.error("--walk-q10-grid requires the 300000 or 1000000 checkpoint.")
+        matrix_path = WALK_Q10_GRID_MATRIX
+    elif dmc_sweep:
         if args.checkpoint_step != STEP:
             parser.error("The DMC post-tanh sweep requires the 1000000 checkpoint.")
-        matrix_path = WALK_Q10_GRID_MATRIX if args.walk_q10_grid else MATRIX
+        matrix_path = MATRIX
     elif walk_sweep:
         if args.task != "humanoid-walk" or args.checkpoint_step != STEP or args.training_seed is None:
             parser.error("Humanoid Walk sweeps require --task humanoid-walk, the 1000000 checkpoint and --training-seed.")
@@ -280,7 +291,8 @@ def main(argv=None):
         source_run = args.source_run
         seed_info = {"training_seed": seed, "task": args.task}
         context = validate_dmc_posttanh_checkpoint(
-            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256, task=args.task, training_seed=seed, q10=dmc_q10,
+            args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
+            task=args.task, training_seed=seed, q10=dmc_q10, step=args.checkpoint_step,
         )
     elif walk_sweep:
         seed = args.training_seed
