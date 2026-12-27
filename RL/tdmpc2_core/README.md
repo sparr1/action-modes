@@ -100,12 +100,14 @@ full contract. Unsupported combinations raise before the first solve.
 | `standard` | Historical execution, including the original vmap eligibility checks during tracing. |
 | `batched` | Check the outer ensembles before pretraining and both new inner copies before compilation. A bound-method check inside Torch 2.3 tracing can otherwise select the loop. |
 | `packed` | Also stack detached outer online Q parameters once inside each solve. Every graph replay refreshes them from live weights. The trainable critic and EMA target are read on each update. |
-| `selective` | Also route each bootstrap row to the prior at the horizon boundary and to the inner target elsewhere. Both policies must use identical log-standard-deviation settings and both critics the same full-ensemble reduction. |
+| `selective` | Also route each bootstrap Q row to the prior at the horizon boundary and to the inner target elsewhere. Both policies must use identical log-standard-deviation settings and both critics the same full-ensemble reduction. |
 
 The selective implementation uses three fixed blocks of ceil(B/2) rows. The
 two branches each own one block. At most one branch needs the extra block.
-For B=256 this executes 384 policy and Q rows instead of 512, including
-padding. It restores replay order before decoding and retains the two complete
+For B=256 this executes 384 bootstrap Q rows including padding, down from
+512. The two ordinary policy forwards retain their full batch shapes to avoid
+additional rounding from changing policy kernels. Selective execution
+restores replay order before decoding and retains the two complete
 noise draws, terminal masking, Adam updates, dense target EMA, diagnostics and
 metrics. Existing policy/Q evaluation counters continue to describe logical
 candidates, including the two bootstrap alternatives per transition. They

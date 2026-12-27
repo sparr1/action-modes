@@ -169,9 +169,9 @@ def test_strict_aot_q10_solve_keeps_all_heads_batched(execution, strict_aot):
             _check_critic_modes(worker)
             means.append(float(metrics["inner_q_target_mean"]))
         assert abs(means[0] - means[1]) > 1e-3
-    # In addition to the usual three Q passes, selective execution batches
-    # the three policy blocks together and evaluates a Q overflow block.
-    assert ("_sac_critic_kernel", 5 if execution == "selective" else 3) in strict_aot
+    # The fourth Q call handles overflow. Both policies keep the original
+    # batch layout so there is no additional policy vmap.
+    assert ("_sac_critic_kernel", 4 if execution == "selective" else 3) in strict_aot
     assert ("_scaled_sac_actor_kernel", 1) in strict_aot
 
 

@@ -164,7 +164,6 @@ class InnerImprovementEngine(RetraceInnerMixin):
         self.cfg = agent.cfg
         self._critic_execution = getattr(self.cfg, "inner_critic_execution", "standard")
         self._packed_prior = None
-        self._bootstrap_policy_spec = None
         self.model = agent.model
         self.device = agent.device
         self.rng = self._new_rng(self.cfg.seed)
@@ -628,7 +627,6 @@ class InnerImprovementEngine(RetraceInnerMixin):
         self._whole_graph_runner = None
         self._whole_graph_resume = None
         self._packed_prior = None
-        self._bootstrap_policy_spec = None
         self._carried_actor_loss_scale = None
         self._clear_held_policy(drop_pool=True)
         self.state = InnerWorkspace()
@@ -2472,7 +2470,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
         if state.critic_target is not None:
             state.critic_target.eval()
         if self._critic_execution == "selective":
-            self._bootstrap_policy_spec = check_selective_modules(
+            check_selective_modules(
                 self.model, state.actor, state.critic_target,
             )
         if state.actor_target is not None:
@@ -3667,21 +3665,10 @@ class InnerImprovementEngine(RetraceInnerMixin):
         next_horizon_kwargs = self._horizon_kwargs(
             None if remaining_horizon is None else (remaining_horizon - 1).clamp_min(1)
         )
-        if self._critic_execution == "selective":
-            if horizon_end is None or prior_noise is None or pair_indices is not None:
-                raise ValueError("Selective bootstrap needs a finite horizon and full ensemble.")
-            with torch.no_grad():
-                bootstrap = selective_bootstrap(
-                    self.model, state.actor, state.critic_target, self._packed_prior,
-                    self._bootstrap_policy_spec, next_z, policy_noise, prior_noise,
-                    horizon_end, cfg.inner_q_target_reduction,
-                )
-                target_q = self._sac_target(reward, terminated, bootstrap)
-        else:
-            target_q = self._ordinary_sac_target(
-                next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
-                horizon_end, prior_noise, reward, terminated, next_horizon_kwargs,
-            )
+        target_q = self._sac_bootstrap_target(
+            next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
+            horizon_end, prior_noise, reward, terminated, next_horizon_kwargs,
+        )
 
         predictions = self.model.q_predictions(
             z, action, qs=state.critic, **current_horizon_kwargs,
@@ -3700,8 +3687,8 @@ class InnerImprovementEngine(RetraceInnerMixin):
             ).float().mean()
         return critic_loss, values, target_q, clip_fraction
 
-    def _ordinary_sac_target(self, next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
-                             horizon_end, prior_noise, reward, terminated, next_horizon_kwargs):
+    def _sac_bootstrap_target(self, next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
+                              horizon_end, prior_noise, reward, terminated, next_horizon_kwargs):
         state, cfg = self.state, self.cfg
         with torch.no_grad():
             next_action, next_info = self.model.pi(
@@ -3714,6 +3701,15 @@ class InnerImprovementEngine(RetraceInnerMixin):
                 **self.agent._inner_critic_entropy_kwargs(),
                 **next_horizon_kwargs,
             )
+            if self._critic_execution == "selective":
+                if horizon_end is None or prior_noise is None or pair_indices is not None:
+                    raise ValueError("Selective bootstrap needs a finite horizon and full ensemble.")
+                prior_action, _ = self.model.pi(next_z, noise=prior_noise)
+                bootstrap = selective_bootstrap(
+                    self.model, state.critic_target, self._packed_prior, next_z,
+                    next_action, prior_action, horizon_end, cfg.inner_q_target_reduction,
+                )
+                return self._sac_target(reward, terminated, bootstrap)
             if pair_indices is None:
                 next_q = self._bootstrap_q(next_z, next_action, **next_horizon_kwargs)
             else:
