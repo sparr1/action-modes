@@ -51,6 +51,7 @@ def test_probe_keeps_first_step_and_does_not_change_solve():
         observed = right.inner_engine.act(root, eval_mode=True, collect_diagnostics=False)
         torch.testing.assert_close(expected[0], observed[0], atol=0, rtol=0)
         assert right.inner_engine._compile_regions["critic"] is region
+        assert probe["rollout_noise"].numel() > 0
         assert probe["target"].numel() == right.cfg.inner_batch_size
         assert all(n.shape == (right.cfg.inner_batch_size, right.cfg.action_dim) for n in probe["noise"])
         assert not torch.equal(*probe["noise"])
@@ -69,33 +70,39 @@ def comparison_pair(tmp_path):
     baseline.update(arm="batched", checks=dict(
         actions=[[.1, -.1]], targets=[1., 2.], changed_prior_targets=[.9, 1.9],
         loss=.02, rng_digest="rng", rng_bytes=16, noise_digest="draws", initial_rollout_digest="rollouts",
+        rollout_noise_digest="policy draws",
     ))
     reference.write_text(json.dumps(baseline))
     grads = np.array([.01, -.5], dtype=np.float32)
     np.save(str(reference) + ".grad.npy", grads, allow_pickle=False)
-    return dict(baseline, arm="packed"), grads, reference
+    rollout = np.zeros((4, 1048), dtype=np.float32)
+    np.save(str(reference) + ".rollout.npy", rollout, allow_pickle=False)
+    return dict(baseline, arm="packed"), grads, reference, rollout
 
 
 def test_compare_all_components(tmp_path):
-    result, gradients, path = comparison_pair(tmp_path)
+    result, gradients, path, rollout = comparison_pair(tmp_path)
     result["checks"]["targets"][0] += 1.e-6
-    deltas = bench.compare(result, gradients, path)
+    deltas = bench.compare(result, gradients, path, rollout)
     assert deltas["targets"]["max_abs"] == pytest.approx(1.e-6)
     assert all(row["passed"] for row in deltas.values())
 
 
 @pytest.mark.parametrize("key", ("rng_digest", "noise_digest", "initial_rollout_digest", "loss",
-                                 "gradients", "targets", "changed_prior_targets", "actions", "execution"))
+                                 "gradients", "targets", "changed_prior_targets", "actions", "execution",
+                                 "rollout", "rollout_noise_digest"))
 def test_comparison_rejects_wrong_run_or_divergent_values(tmp_path, key):
-    result, gradients, path = comparison_pair(tmp_path)
+    result, gradients, path, rollout = comparison_pair(tmp_path)
     if key == "gradients":
         gradients[0] += .1
+    elif key == "rollout":
+        rollout[0, 533] = 1.e-8
     elif key == "execution":
         result["execution"] = "sample"
     else:
         result["checks"][key] = 10.
     with pytest.raises((RuntimeError, ValueError)):
-        bench.compare(result, gradients, path)
+        bench.compare(result, gradients, path, rollout)
 
 
 @pytest.mark.parametrize("arm", bench.ARMS)

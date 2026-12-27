@@ -125,7 +125,11 @@ the repository root in the locked DMControl environment on a scheduled GPU.
 Use a fresh process for each arm on the same card, with the seed-55 300k
 Humanoid Walk Q10 checkpoint and matching metadata hashes. Run `standard`
 and `batched` first. For `packed` and `selective` pass the matching
-`--reference batched.json` and keep its adjacent gradient array on scratch.
+`--reference batched.json` and keep its adjacent gradient and rollout arrays
+on scratch. Share one fresh, private Inductor and Triton cache across the
+four processes on the allocation so common kernels reuse tuning decisions.
+Compare warmed solve times only. Independent tuning can change reduction
+rounding even in the first rollout, which must match the reference exactly.
 Use the same `--execution mean` or `--execution sample` for each comparison.
 The benchmark checks replay, prior refresh, bootstrap noise, first-step
 targets and gradients, and the final actions before accepting times.

@@ -1,7 +1,9 @@
 """Benchmark one frozen Humanoid Walk Q10 graph in a fresh process.
 
 Run standard and batched first. For packed and selective pass --reference with
-the corresponding batched JSON. Keep its adjacent .grad.npy file on scratch.
+the corresponding batched JSON. Keep its .grad.npy and .rollout.npy files.
+Reuse the same private per-allocation Inductor/Triton cache across arms to
+pair compiled kernels for common inputs. Do not compare cold-start times.
 Both mean and sampled actions use a frozen checkpoint and no outer updates.
 """
 import argparse
@@ -59,6 +61,24 @@ def observe_first_step(worker):
     """
     probe = {}
     original = worker._sac_critic_step
+    rollout = worker._compile_regions["rollout"]
+    collect = worker._collect_dense_round
+
+    def observed_collection(*args, **kwargs):
+        if worker.state.critic_steps:
+            return collect(*args, **kwargs)
+
+        def forward(root, policy_noise, support):
+            probe["rollout_noise"] = policy_noise
+            return rollout(root, policy_noise, support)
+
+        worker._compile_regions["rollout"] = forward
+        try:
+            return collect(*args, **kwargs)
+        finally:
+            worker._compile_regions["rollout"] = rollout
+
+    worker._collect_dense_round = observed_collection
 
     def observed(*args, **kwargs):
         if worker.state.critic_steps:
@@ -141,7 +161,10 @@ def capture_checks(runner, roots, probe, arm):
     if not np.isfinite(step_loss):
         raise RuntimeError("Nonfinite critic loss.")
     replay = worker._action_pool.replay
-    first_rollouts = digest(replay._storage[:384])
+    first_rollouts = replay._storage[:384].cpu()
+    rollout_noise = digest(probe["rollout_noise"])
+    if not torch.isfinite(first_rollouts).all():
+        raise RuntimeError("Nonfinite first rollout.")
     actions = [first] + [runner(root)[0].detach().clone() for root in roots[1:]]
     if torch.equal(rng, runner.rng_state) or draws == digest(torch.stack(probe["noise"])):
         raise RuntimeError("Graph replay reused its bootstrap noise.")
@@ -175,21 +198,24 @@ def capture_checks(runner, roots, probe, arm):
         raise RuntimeError("Restored solve consumed a different RNG sequence.")
     return dict(actions=actions.cpu().tolist(), targets=targets.tolist(), loss=step_loss,
                 changed_prior_targets=changed.tolist(), rng_digest=digest(rng), rng_bytes=rng.numel(),
-                noise_digest=draws, initial_rollout_digest=first_rollouts), gradients.numpy()
+                noise_digest=draws, rollout_noise_digest=rollout_noise,
+                initial_rollout_digest=digest(first_rollouts)), gradients.numpy(), first_rollouts.numpy()
 
 
-def compare(result, gradients, reference):
+def compare(result, gradients, reference, rollout):
     """Compare all 256 first-step targets, all critic gradients and 8 final actions."""
     saved = json.loads(reference.read_text())
     if saved.get("arm") != "batched" or any(result[k] != saved[k] for k in IDENTITY):
         raise ValueError("Expected matched batched reference with identical execution and roots.")
     checks, expected = result["checks"], saved["checks"]
-    for key in ("rng_digest", "rng_bytes", "noise_digest", "initial_rollout_digest"):
-        if checks[key] != expected[key]:
-            raise RuntimeError(f"RNG or initial rollout mismatch: {key}.")
+    mismatches = [key for key in ("rng_digest", "rng_bytes", "noise_digest",
+                  "rollout_noise_digest", "initial_rollout_digest") if checks[key] != expected[key]]
+    if mismatches:
+        print("Exact check failures", mismatches, flush=True)
     # Allow TF32 rounding from different GEMM batch dimensions. The solve
     # compounds these errors over 160 optimizer steps; report its error too.
     pairs = {
+        "rollout": (rollout, np.load(str(reference) + ".rollout.npy", allow_pickle=False), 0., 0.),
         "targets": (checks["targets"], expected["targets"], 2e-4, 2e-3),
         "changed_prior_targets": (checks["changed_prior_targets"], expected["changed_prior_targets"], 2e-4, 2e-3),
         "loss": (checks["loss"], expected["loss"], 1e-5, 1e-5),
@@ -201,9 +227,17 @@ def compare(result, gradients, reference):
         a, b = np.asarray(actual), np.asarray(baseline)
         if a.shape != b.shape or not np.isfinite(a).all() or not np.isfinite(b).all():
             raise RuntimeError(f"Invalid {key} comparison.")
-        deltas[key] = dict(max_abs=float(np.max(np.abs(a - b))), rtol=rtol, atol=atol,
+        delta = np.abs(a - b)
+        deltas[key] = dict(max_abs=float(delta.max()), mean_abs=float(delta.mean()), rtol=rtol, atol=atol,
                            passed=bool(np.allclose(a, b, rtol=rtol, atol=atol)))
+        if key == "rollout" and delta.any():
+            print("First rollout max abs by column group", {
+                name: float(delta[:, cols].max()) for name, cols in (
+                    ("z", slice(512)), ("action", slice(512, 533)), ("reward", slice(533, 534)),
+                    ("next_z", slice(534, 1046)), ("flags", slice(1046, None)))}, flush=True)
     print("Batched reference deltas", json.dumps(deltas), flush=True)
+    if mismatches:
+        raise RuntimeError(f"RNG or initial rollout mismatch: {mismatches}.")
     if not all(row["passed"] for row in deltas.values()):
         raise RuntimeError("Diverged from the batched reference.")
     return deltas
@@ -212,7 +246,7 @@ def compare(result, gradients, reference):
 def run(args):
     if os.getenv("WANDB_MODE") != "disabled" or not torch.cuda.is_available():
         raise RuntimeError("Requires WANDB_MODE=disabled and a scheduled CUDA GPU.")
-    if args.output.exists() or Path(str(args.output) + ".grad.npy").exists():
+    if any(Path(str(args.output) + suffix).exists() for suffix in ("", ".grad.npy", ".rollout.npy")):
         raise FileExistsError(args.output)
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
@@ -246,7 +280,7 @@ def run(args):
                 roots.append(model.agent.model.encode(model._obs_to_tensor(obs).to("cuda").unsqueeze(0)))
         probe = observe_first_step(worker)
         runner = (base.MeanActionGraph if mean else WholeInnerGraph)(worker, roots[0], warmup=4, seed=55)
-        checks, grads = capture_checks(runner, roots, probe, args.arm)
+        checks, grads, rollout = capture_checks(runner, roots, probe, args.arm)
         if base._outer_state_digest(model) != before:
             raise RuntimeError("Prior restoration failed.")
         result = dict(
@@ -261,7 +295,7 @@ def run(args):
             timed_solves=args.repeats * len(roots), checks=checks, **execution_flags(worker, args.arm),
         )
         if args.reference:
-            result["comparison"] = compare(result, grads, args.reference)
+            result["comparison"] = compare(result, grads, args.reference, rollout)
         runner.reset_rng()
         result["solve"] = base.solve_timings(runner, roots, args.repeats)
         result["graph_replays"] = runner.calls
@@ -276,6 +310,8 @@ def run(args):
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with Path(str(args.output) + ".grad.npy").open("xb") as handle:
                 np.save(handle, grads, allow_pickle=False)
+            with Path(str(args.output) + ".rollout.npy").open("xb") as handle:
+                np.save(handle, rollout, allow_pickle=False)
         base._atomic_json(args.output, result)
 
 
