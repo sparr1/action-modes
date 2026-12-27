@@ -45,9 +45,12 @@ def validate_graph_workload(engine, *, frozen_mean_evaluation=False):
         "inner_actor_writeback_coef": 0.0, "inner_critic_writeback_coef": 0.0,
         "critic_value_mode": "single", "inner_horizon_conditioning": "none",
     }
-    # LoRA uses a different optimizer and random reset. Restrict this new
-    # graph path to frozen mean evaluation, never existing training lineages.
-    if frozen_mean_evaluation and getattr(cfg, "inner_critic_adaptation", "clone") == "lora_rl":
+    # The historical LoRA graph is evaluation-only. The accelerated modes
+    # explicitly preflight both the adapter and dense EMA before capture and
+    # have distinct training identities, including the LoRA recipe.
+    accelerated = getattr(cfg, "inner_critic_execution", "standard") in ("batched", "packed", "selective")
+    if ((frozen_mean_evaluation or accelerated)
+            and getattr(cfg, "inner_critic_adaptation", "clone") == "lora_rl"):
         expected.update(inner_critic_adaptation="lora_rl", critic_ensemble_backend="vmap",
                         inner_cuda_graph=True, inner_critic_target_initialization="online")
     expected.update({f"inner_{name}_scope": "action" for name in (

@@ -2278,15 +2278,18 @@ class InnerImprovementEngine(RetraceInnerMixin):
             and state.critic_target is None
         ):
             state.critic_target = self._new_critic_target(state.critic)
-        if (cfg.inner_critic_adaptation == "lora_rl" and getattr(cfg, "inner_cuda_graph", False)
-                and cfg.critic_ensemble_backend == "vmap"):
-            # Also covers the evaluator's ordinary unscored warmup action.
-            state.critic.enable_lora_vmap()
         if self._critic_execution != "standard":
-            # The two action-scoped copies deliberately lose the source's
-            # preflight on deepcopy. Check both before tracing either loss.
-            state.critic.enable_dense_vmap()
+            # Only the online critic contains adapters. Its target tracks a
+            # dense EMA of the effective weights, even for a LoRA solve.
+            if cfg.inner_critic_adaptation == "lora_rl":
+                state.critic.enable_lora_vmap()
+            else:
+                state.critic.enable_dense_vmap()
             state.critic_target.enable_dense_vmap()
+        elif (cfg.inner_critic_adaptation == "lora_rl" and getattr(cfg, "inner_cuda_graph", False)
+              and cfg.critic_ensemble_backend == "vmap"):
+            # Legacy frozen evaluation batches only the online LoRA critic.
+            state.critic.enable_lora_vmap()
         if self._critic_execution in ("packed", "selective"):
             # Inside the captured solve: every replay reads the *current*
             # outer weights. Only the pack is shared across updates; prior

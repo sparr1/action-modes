@@ -1,7 +1,8 @@
 """Benchmark one frozen Humanoid Walk Q10 graph in a fresh process.
 
 Run standard and batched first. For packed and selective pass --reference with
-the corresponding batched JSON. Keep its .grad.npy and .rollout.npy files.
+the corresponding batched JSON of the same rank and execution mode. Keep
+its .grad.npy and .rollout.npy files. A rank of zero uses dense critics.
 Reuse the same private per-allocation Inductor/Triton cache across arms to
 pair compiled kernels for common inputs. Do not compare cold-start times.
 Both mean and sampled actions use a frozen checkpoint and no outer updates.
@@ -20,11 +21,13 @@ sys.path.insert(0, str(ROOT))
 import numpy as np
 import torch
 
+from RL.tdmpc2_core.common.lora import LoRARLLinear
 from RL.tdmpc2_core.whole_inner_graph import WholeInnerGraph, validate_training_graph
 from slurm import benchmark_q10_lora as base
 from slurm.humanoid_walk_ablation import Q10_CRITIC_PROFILE
 
 ARMS = ("standard", "batched", "packed", "selective")
+TRAINABLE = {0: 5_899_250, 16: 879_890, 96: 2_535_090}
 RECIPE = dict(
     **Q10_CRITIC_PROFILE, compile=True, compile_strict=True, wandb=False, wandb_mode="disabled",
     inner_cuda_graph=True, inner_critic_adaptation="clone", critic_ensemble_backend="vmap",
@@ -42,8 +45,30 @@ IDENTITY = ("checkpoint_sha256", "metadata_sha256", "matrix_sha256", "execution"
             "gpu", "torch_version", "cuda_version", "seed", "root_digest")
 
 
-def check_config(cfg, arm):
-    for key, value in dict(RECIPE, inner_critic_execution=arm).items():
+class _FrozenLoRASampleGraph(WholeInnerGraph):
+    """Allow historical evaluation-only LoRA on a frozen sampled control.
+
+    Inherit the sampled solve and use the evaluator's workload checks only
+    for this benchmark. This does not enable resuming a LoRA training run.
+    """
+    _frozen_mean_evaluation = True
+
+
+def graph_class(execution, rank, arm):
+    if execution == "mean":
+        return base.MeanActionGraph
+    if rank and arm == "standard":
+        return _FrozenLoRASampleGraph
+    return WholeInnerGraph
+
+
+def check_config(cfg, arm, rank=0):
+    expected = dict(RECIPE, inner_critic_execution=arm)
+    if rank:
+        expected.update(inner_critic_adaptation="lora_rl", inner_critic_lora_rank=rank,
+                        inner_critic_lora_layers="input_hidden", inner_critic_lora_scale=1.,
+                        inner_critic_lora_weight_decay=2e-4, inner_critic_target_initialization="online")
+    for key, value in expected.items():
         if getattr(cfg, key, None) != value:
             raise RuntimeError(f"Expected {key}={value!r}, got {getattr(cfg, key, None)!r}.")
 
@@ -104,28 +129,61 @@ def observe_first_step(worker):
     return probe
 
 
-def execution_flags(worker, arm):
+def execution_flags(worker, arm, rank=0):
     pool = worker._action_pool
     if worker._critic_execution != arm:
         raise RuntimeError("Resolved worker execution differs from requested arm.")
     flags = {name: module._vmap_preflight for name, module in (
         ("prior", worker._critic_base), ("online", pool.critic), ("target", pool.critic_target)
     )}
-    if any(value != (None if arm == "standard" else "dense") for value in flags.values()):
-        raise RuntimeError("Incorrect dense vmap preflight.")
+    dense = None if arm == "standard" else "dense"
+    if flags != dict(prior=dense, online="lora" if rank else dense, target=dense):
+        raise RuntimeError(f"Incorrect vmap preflight for rank {rank}: {flags}.")
     packed = worker._packed_prior is not None
     if packed != (arm in ("packed", "selective")):
         raise RuntimeError("Incorrect packed prior state.")
     return dict(inner_critic_execution=worker._critic_execution, vmap_preflight=flags, packed_prior=packed)
 
 
-def work_check(worker, metrics, arm):
-    execution_flags(worker, arm)
+@torch.no_grad()
+def check_adapters(worker, rank):
+    """Check live updates outside the timed window, after a full graph replay."""
+    pool = worker._action_pool
+    adapters = {name: module for name, module in pool.critic.named_modules()
+                if isinstance(module, LoRARLLinear)}
+    if len(adapters) != (20 if rank else 0):
+        raise RuntimeError("Wrong number of critic adapters.")
+    if not rank:
+        return 0
+    if not isinstance(pool.critic_optim, torch.optim.AdamW):
+        raise RuntimeError("LoRA critic requires AdamW.")
+    factors = {id(p) for layer in adapters.values() for p in (layer.lora_A, layer.lora_B)}
+    decay = {id(p): group["weight_decay"] for group in pool.critic_optim.param_groups
+             for p in group["params"]}
+    if decay != {id(p): 2e-4 if id(p) in factors else 0. for p in pool.critic_params}:
+        raise RuntimeError("Unexpected LoRA parameter groups.")
+    for name, layer in adapters.items():
+        prior = worker._critic_base.get_submodule(name).weight
+        target = pool.critic_target.get_submodule(name).weight
+        if (layer.rank != rank or layer.scaling != 1. or layer.base.weight.requires_grad
+                or layer.base.weight.grad is not None or id(layer.base.weight) in decay
+                or not torch.equal(layer.base.weight, prior)):
+            raise RuntimeError(f"Incorrect LoRA rank, scale or frozen base at {name}.")
+        if (not torch.isfinite(layer.lora_A).all() or not torch.isfinite(layer.lora_B).all()
+                or not torch.count_nonzero(layer.lora_B)):
+            raise RuntimeError(f"Inactive or nonfinite LoRA factors at {name}.")
+        if target.requires_grad or not torch.isfinite(target).all() or torch.equal(target, prior):
+            raise RuntimeError(f"Inactive or invalid dense LoRA target at {name}.")
+    return len(adapters)
+
+
+def work_check(worker, metrics, arm, rank):
+    execution_flags(worker, arm, rank)
     for key, value in WORK.items():
         if float(metrics[key]) != value:
             raise RuntimeError(f"Wrong workload for {key}: {metrics[key]}")
     pool = worker._action_pool
-    if pool.replay.size != 3072 or pool.critic_trainable_count != 5899250:
+    if pool.replay.size != 3072 or pool.critic_trainable_count != TRAINABLE[rank]:
         raise RuntimeError("Wrong replay size or trainable parameter count.")
     for optimizer, count in ((pool.critic_optim, 128), (pool.actor_optim, 32)):
         parameters = [p for group in optimizer.param_groups for p in group["params"]]
@@ -138,18 +196,19 @@ def work_check(worker, metrics, arm):
             raise RuntimeError(f"Missing strict compiled {key} region.")
 
 
-def capture_checks(runner, roots, probe, arm):
+def capture_checks(runner, roots, probe, arm, rank):
     """Check reset, fresh draws, captured optimizer steps and live prior reads."""
     worker = runner.engine
     runner.reset_rng()
     initial_rng = runner.rng_state.clone()
     action, metrics, _ = runner(roots[0])
-    work_check(worker, metrics, arm)
+    work_check(worker, metrics, arm, rank)
+    check_adapters(worker, rank)
     first = action.detach().clone()
     gradients = torch.cat([g.flatten() for g in probe["grad"]]).cpu()
     targets = probe["target"].flatten().cpu()
     noise = probe["noise"]
-    if (gradients.numel() != 5899250 or not torch.isfinite(gradients).all()
+    if (gradients.numel() != TRAINABLE[rank] or not torch.isfinite(gradients).all()
             or not gradients.abs().max() or targets.numel() != 256 or not torch.isfinite(targets).all()
             or any(tuple(x.shape) != (256, 21) for x in noise) or torch.equal(*noise)):
         raise RuntimeError("Invalid gradients, targets or bootstrap draws.")
@@ -191,7 +250,7 @@ def capture_checks(runner, roots, probe, arm):
                 bias.copy_(value)
     runner.reset_rng()
     restored, metrics, _ = runner(roots[0])
-    work_check(worker, metrics, arm)
+    work_check(worker, metrics, arm, rank)
     torch.testing.assert_close(first, restored, rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(targets, probe["target"].flatten().cpu(), rtol=1e-5, atol=1e-5)
     if not torch.equal(rng, runner.rng_state):
@@ -205,8 +264,10 @@ def capture_checks(runner, roots, probe, arm):
 def compare(result, gradients, reference, rollout):
     """Compare all 256 first-step targets, all critic gradients and 8 final actions."""
     saved = json.loads(reference.read_text())
-    if saved.get("arm") != "batched" or any(result[k] != saved[k] for k in IDENTITY):
-        raise ValueError("Expected matched batched reference with identical execution and roots.")
+    # Legacy records without a rank were dense only.
+    if (saved.get("arm") != "batched" or result.get("rank", 0) != saved.get("rank", 0)
+            or any(result[k] != saved[k] for k in IDENTITY)):
+        raise ValueError("Expected matched batched reference with identical rank, execution and roots.")
     checks, expected = result["checks"], saved["checks"]
     mismatches = [key for key in ("rng_digest", "rng_bytes", "noise_digest",
                   "rollout_noise_digest", "initial_rollout_digest") if checks[key] != expected[key]]
@@ -260,31 +321,31 @@ def run(args):
     resolved = base.resolve_preset(matrix, "ablation/j8-c16-a4", matrix=base.load_preset_matrix(matrix),
                                    checkpoint_context=context)
     params = resolved["algorithm_config"]["alg_params"]
-    base.configure(params, "dense")
+    base.configure(params, f"lora{args.rank}-batched" if args.rank else "dense")
     params["inner_critic_execution"] = args.arm
     with ExitStack() as stack:
         env = stack.enter_context(base._make_env(resolved))
         model, _ = base._initialize_frozen_model(resolved, env, args.checkpoint, 55, device="cuda")
         if hasattr(model, "close"):
             stack.callback(model.close)
-        check_config(model.cfg, args.arm)
+        check_config(model.cfg, args.arm, args.rank)
         before = base._outer_state_digest(model)
         worker = base.InnerImprovementEngine(model.agent)
         worker._whole_graph_worker = True
-        mean = args.execution == "mean"
-        validate_training_graph(worker, frozen_mean_evaluation=mean)
+        graph = graph_class(args.execution, args.rank, args.arm)
+        validate_training_graph(worker, frozen_mean_evaluation=graph._frozen_mean_evaluation)
         roots = []
         with torch.no_grad():
             for seed in range(55, 63):
                 obs, _ = env.reset(seed=seed)
                 roots.append(model.agent.model.encode(model._obs_to_tensor(obs).to("cuda").unsqueeze(0)))
         probe = observe_first_step(worker)
-        runner = (base.MeanActionGraph if mean else WholeInnerGraph)(worker, roots[0], warmup=4, seed=55)
-        checks, grads, rollout = capture_checks(runner, roots, probe, args.arm)
+        runner = graph(worker, roots[0], warmup=4, seed=55)
+        checks, grads, rollout = capture_checks(runner, roots, probe, args.arm, args.rank)
         if base._outer_state_digest(model) != before:
             raise RuntimeError("Prior restoration failed.")
         result = dict(
-            arm=args.arm, execution=args.execution, scope="frozen_encoded_roots_no_outer_training",
+            arm=args.arm, rank=args.rank, execution=args.execution, scope="frozen_encoded_roots_no_outer_training",
             seed=55, gpu=torch.cuda.get_device_name(), torch_version=str(torch.__version__),
             cuda_version=torch.version.cuda, checkpoint_step=300000,
             checkpoint_sha256=args.checkpoint_sha256, metadata_sha256=args.metadata_sha256,
@@ -292,7 +353,7 @@ def run(args):
             job=os.environ.get("SLURM_JOB_ID"), compile=True, workload=WORK,
             warmup_seconds=runner.warmup_seconds, capture_seconds=runner.capture_seconds,
             trainable_critic_parameters=worker._action_pool.critic_trainable_count,
-            timed_solves=args.repeats * len(roots), checks=checks, **execution_flags(worker, args.arm),
+            timed_solves=args.repeats * len(roots), checks=checks, **execution_flags(worker, args.arm, args.rank),
         )
         if args.reference:
             result["comparison"] = compare(result, grads, args.reference, rollout)
@@ -302,6 +363,7 @@ def run(args):
         if runner.graph is None or runner.calls != 15 + result["timed_solves"]:
             raise RuntimeError("Unexpected CUDA graph replay count.")
         print("Whole solve ms", result["solve"]["median_ms"], flush=True)
+        result["adapter_count"] = check_adapters(worker, args.rank)
         result.update(base.critic_timings(worker))
         if base._outer_state_digest(model) != before or worker._compile_fallback_metrics()["inner_compile_fallback"]:
             raise RuntimeError("Outer state changed or compiler fallback.")
@@ -318,6 +380,8 @@ def run(args):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=ARMS, required=True)
+    parser.add_argument("--rank", type=int, choices=tuple(TRAINABLE), default=0,
+                        help="LoRA rank for input and hidden critic layers, or 0 for dense.")
     parser.add_argument("--execution", choices=("mean", "sample"), default="mean")
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)

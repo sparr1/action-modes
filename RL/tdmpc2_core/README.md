@@ -91,16 +91,26 @@ artifacts without the field retain their loop identity.
 `alg_params.inner_critic_execution` controls the training and evaluation
 implementations. It defaults to `standard`, including when loading legacy
 configs. New modes are opt-in for state-based, finite-horizon, fresh K1 SAC
-with a single reward-only critic ensemble, action-scoped clones and an inner
-target. See `_validate_inner_critic_execution` in `RL/AMBITDMPC2.py` for the
+with a single reward-only critic ensemble, an action-scoped actor clone, an
+action-scoped dense or LoRA-RL critic and an inner target. See
+`_validate_inner_critic_execution` in `RL/AMBITDMPC2.py` for the
 full contract. Unsupported combinations raise before the first solve.
 
 | Mode | Additional work avoided |
 | --- | --- |
-| `standard` | Historical execution, including the original vmap eligibility checks during tracing. |
+| `standard` | Historical execution, including the original vmap eligibility checks during tracing. The frozen LoRA graph already batches the online critic. |
 | `batched` | Check the outer ensembles before pretraining and both new inner copies before compilation. A bound-method check inside Torch 2.3 tracing can otherwise select the loop. |
 | `packed` | Also stack detached outer online Q parameters once inside each solve. Every graph replay refreshes them from live weights. The trainable critic and EMA target are read on each update. |
 | `selective` | Also route each bootstrap Q row to the prior at the horizon boundary and to the inner target elsewhere. Both policies must use identical log-standard-deviation settings and both critics the same full-ensemble reduction. |
+
+For `inner_critic_adaptation="lora_rl"`, each accelerated mode checks the
+online adapter heads and dense EMA target separately. The actor and frozen
+prior stay dense. Packing reads the prior inside every solve. It never
+caches adapter factors or the EMA across optimizer steps. Fresh adapter
+initialization, AdamW parameter groups and dense effective-weight target
+updates follow the original LoRA-RL recipe. These explicitly selected modes
+allow sampled training graphs as well as frozen mean execution. The legacy
+LoRA graph stays restricted to frozen evaluation.
 
 The selective implementation uses three fixed blocks of ceil(B/2) rows. The
 two branches each own one block. At most one branch needs the extra block.
@@ -133,6 +143,11 @@ four processes on the allocation so common kernels reuse tuning decisions.
 Compare warmed solve times only. Independent tuning can change reduction
 rounding even in the first rollout, which must match the reference exactly.
 Use the same `--execution mean` or `--execution sample` for each comparison.
+Set `--rank 16` or `--rank 96` for critic-only LoRA-RL on the input and
+hidden layers. The default rank of zero selects dense adaptation. Use a
+separate output directory and batched reference for each rank and action
+rule. The sampled `standard` LoRA control uses a frozen benchmark worker.
+Compare timings across ranks, but compare gradients only within one rank.
 The benchmark checks replay, prior refresh, bootstrap noise, first-step
 targets and gradients, and the final actions before accepting times.
 Sampled execution measures the training controller on frozen weights. It

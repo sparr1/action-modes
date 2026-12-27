@@ -492,7 +492,7 @@ def _normalize_choice(value, key, choices):
 
 
 def _validate_inner_critic_execution(cfg):
-    """Limit accelerated execution to the fresh dense SAC solve it implements."""
+    """Limit accelerated execution to the supported fresh SAC solves."""
     mode = _normalize_choice(
         cfg.inner_critic_execution, "inner_critic_execution",
         {"standard", "batched", "packed", "selective"},
@@ -512,11 +512,13 @@ def _validate_inner_critic_execution(cfg):
         "inner_horizon_actor_source": "sac", "inner_horizon_critic_source": "sac",
         "inner_execution_policy_source": "primary", "inner_update_timing": "round",
         "inner_actor_initialization": "prior", "inner_critic_initialization": "prior",
-        "inner_actor_adaptation": "clone", "inner_critic_adaptation": "clone",
+        "inner_actor_adaptation": "clone",
         "inner_critic_target_initialization": "online", "inner_critic_bernoulli_p": 0.0,
         "inner_actor_writeback_coef": 0.0, "inner_critic_writeback_coef": 0.0,
         "inner_outer_replay_fraction": 0.0, "inner_solve_interval": 1,
     }
+    if cfg.inner_critic_adaptation not in {"clone", "lora_rl"}:
+        raise ValueError(f"inner_critic_execution={mode!r} requires a clone or lora_rl critic.")
     for component in ("actor", "critic", "temperature", "replay", "actor_optimizer",
                       "critic_optimizer", "temperature_optimizer", "actor_loss_scale"):
         requirements[f"inner_{component}_scope"] = "action"

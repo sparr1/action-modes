@@ -9,6 +9,8 @@ import torch
 
 from slurm import benchmark_q10_execution as bench
 from tests.test_inner_entropy_graph import make_agent
+from tests.test_lora_rl_vmap import _critic
+from RL.tdmpc2_core.common import lora
 
 
 def command(arm):
@@ -38,6 +40,55 @@ def test_disabled_wandb_required(monkeypatch):
     monkeypatch.delenv("WANDB_MODE", raising=False)
     with pytest.raises(RuntimeError, match="WANDB_MODE"):
         bench.run(bench.parse_args(command("standard")))
+
+
+@pytest.mark.parametrize("rank", [16, 96])
+@pytest.mark.parametrize("arm", bench.ARMS)
+def test_lora_recipe_and_frozen_controls(rank, arm):
+    args = command(arm) + ["--rank", str(rank), "--execution", "sample"]
+    if arm in ("packed", "selective"):
+        args += ["--reference", "ref.json"]
+    assert bench.parse_args(args).rank == rank
+    assert bench.parse_args(command("standard")).rank == 0
+    with pytest.raises(SystemExit):
+        bench.parse_args(command("standard") + ["--rank", "32"])
+    params = dict(bench.RECIPE, inner_critic_execution=arm, inner_critic_target_initialization="online")
+    bench.base.configure(params, f"lora{rank}-batched")
+    bench.check_config(SimpleNamespace(**params), arm, rank)
+    for key in ("inner_critic_lora_rank", "inner_critic_lora_layers", "inner_critic_lora_scale",
+                "inner_critic_lora_weight_decay", "inner_critic_target_initialization"):
+        with pytest.raises(RuntimeError, match=key):
+            bench.check_config(SimpleNamespace(**dict(params, **{key: None})), arm, rank)
+    assert bench.graph_class("mean", rank, arm) is bench.base.MeanActionGraph
+    runner = bench.graph_class("sample", rank, arm)
+    assert runner._solve is bench.WholeInnerGraph._solve
+    assert runner._frozen_mean_evaluation == (arm == "standard")
+    assert bench.graph_class("sample", 0, arm) is bench.WholeInnerGraph
+
+
+def test_lora_adapter_checks_require_active_factors_frozen_kernels_and_dense_ema():
+    prior = _critic(None)
+    online = lora.make_lora_rl_critic(prior, rank=3)
+    target = lora.dense_lora_rl_critic(online)
+    optimizer = torch.optim.AdamW(lora.lora_rl_parameter_groups(online, 2e-4))
+    pool = SimpleNamespace(critic=online, critic_target=target, critic_optim=optimizer,
+                           critic_params=lora.trainable_parameters(online))
+    worker = SimpleNamespace(_critic_base=prior, _action_pool=pool)
+    with pytest.raises(RuntimeError, match="factors"):
+        bench.check_adapters(worker, 3)
+    online(torch.randn(32, 7, dtype=torch.float64)).square().mean().backward()
+    optimizer.step()
+    with pytest.raises(RuntimeError, match="target"):
+        bench.check_adapters(worker, 3)
+    lora.update_lora_rl_target_(online, target, .01)
+    assert bench.check_adapters(worker, 3) == 20
+    with torch.no_grad():
+        online[0][0].base.weight.add_(.01)
+    with pytest.raises(RuntimeError, match="frozen base"):
+        bench.check_adapters(worker, 3)
+    optimizer.param_groups[0]["weight_decay"] = 0.
+    with pytest.raises(RuntimeError, match="parameter groups"):
+        bench.check_adapters(worker, 3)
 
 
 def test_probe_keeps_first_step_and_does_not_change_solve():
@@ -88,6 +139,18 @@ def test_compare_all_components(tmp_path):
     assert all(row["passed"] for row in deltas.values())
 
 
+def test_rank_must_match_reference_including_legacy_dense(tmp_path):
+    result, gradients, path, rollout = comparison_pair(tmp_path)
+    result["rank"] = 16
+    with pytest.raises(ValueError, match="rank"):
+        bench.compare(result, gradients, path, rollout)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), rank=96)))
+    with pytest.raises(ValueError, match="rank"):
+        bench.compare(result, gradients, path, rollout)
+    result["rank"] = 96
+    bench.compare(result, gradients, path, rollout)
+
+
 @pytest.mark.parametrize("key", ("rng_digest", "noise_digest", "initial_rollout_digest", "loss",
                                  "gradients", "targets", "changed_prior_targets", "actions", "execution",
                                  "rollout", "rollout_noise_digest"))
@@ -105,22 +168,27 @@ def test_comparison_rejects_wrong_run_or_divergent_values(tmp_path, key):
         bench.compare(result, gradients, path, rollout)
 
 
+@pytest.mark.parametrize("rank", [0, 16, 96])
 @pytest.mark.parametrize("arm", bench.ARMS)
-def test_execution_flags_detect_fallback(arm):
+def test_execution_flags_detect_fallback(arm, rank):
     module = SimpleNamespace(_vmap_preflight=None if arm == "standard" else "dense")
     worker = SimpleNamespace(
         _critic_execution=arm, _critic_base=module,
         _packed_prior=object() if arm in ("packed", "selective") else None,
-        _action_pool=SimpleNamespace(critic=module, critic_target=module),
+        _action_pool=SimpleNamespace(critic=SimpleNamespace(_vmap_preflight="lora") if rank else module,
+                                     critic_target=module),
     )
-    assert bench.execution_flags(worker, arm)["inner_critic_execution"] == arm
+    assert bench.execution_flags(worker, arm, rank)["inner_critic_execution"] == arm
+    if rank:
+        with pytest.raises(RuntimeError, match="preflight"):
+            bench.execution_flags(worker, arm, 0)
     worker._critic_execution = "wrong"
     with pytest.raises(RuntimeError, match="execution"):
-        bench.execution_flags(worker, arm)
+        bench.execution_flags(worker, arm, rank)
     worker._critic_execution = arm
     worker._packed_prior = object() if worker._packed_prior is None else None
     with pytest.raises(RuntimeError, match="packed"):
-        bench.execution_flags(worker, arm)
+        bench.execution_flags(worker, arm, rank)
     module._vmap_preflight = "bad"
     with pytest.raises(RuntimeError, match="preflight"):
-        bench.execution_flags(worker, arm)
+        bench.execution_flags(worker, arm, rank)

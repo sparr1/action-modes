@@ -84,8 +84,10 @@ Existing main-experiment configurations inherit this setting automatically.
 It vectorizes dense critic heads in the primary and auxiliary critics, their
 targets, cloned inner critics, and eager PAVE geometry. Parameters and optimizer
 slots retain their existing ownership and checkpoint names. Set the option to
-`"loop"` to select the historical head loop. LoRA and custom heads retain their
-compatible loop execution; the standalone TD-MPC2 comparator is unchanged.
+`"loop"` to select the historical head loop. The [opt-in SAC execution
+stages](RL/tdmpc2_core/README.md#dense-sac-execution-stages) also support
+critic-only LoRA-RL with a dense target and prior. Custom heads retain their
+compatible loop execution. The standalone TD-MPC2 comparator is unchanged.
 
 Portable checkpoints load across either backend. Vmap preserves independent
 dropout across heads but changes RNG ordering and floating-point arithmetic,
