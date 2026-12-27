@@ -71,3 +71,16 @@ def test_runner_counts_and_fixed_work():
         result = benchmark.solve_timings(runner, roots, 3)
     assert runner.did_reset and runner.calls == 5 + 3 * len(roots)
     assert len(result["samples_ms"]) == 3
+
+
+def test_eager_graph_scale_levels_match_ordinary_actor_updates():
+    from copy import deepcopy
+    from tests.test_inner_entropy_graph import assert_tree_close, inner_snapshot
+
+    agents = [make_agent(update="per_update") for _ in range(2)]
+    agents[1].load(deepcopy(agents[0].checkpoint_state()))
+    root = torch.ones(1, agents[0].cfg.latent_dim)
+    agents[1].inner_engine._graph_scale_levels = root.new_tensor([5., 95.])
+    for agent in agents:
+        agent.inner_engine.act(root, eval_mode=True, collect_diagnostics=False)
+    assert_tree_close(inner_snapshot(agents[0].inner_engine), inner_snapshot(agents[1].inner_engine))

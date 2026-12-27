@@ -4305,9 +4305,10 @@ class InnerImprovementEngine(RetraceInnerMixin):
         scale_payload = ()
         if q_scale is not None:
             with torch.no_grad():
-                robust_range = percentile_range(
-                    q_pi.detach(), q_pi.new_tensor([5.0, 95.0])
-                )
+                levels = getattr(self, "_graph_scale_levels", None)
+                if levels is None:
+                    levels = q_pi.new_tensor([5.0, 95.0])
+                robust_range = percentile_range(q_pi.detach(), levels)
             if actor_sample:
                 actor_sample[0]["q_percentile_range"] = robust_range
         if q_scale is not None and not self._split_values and (

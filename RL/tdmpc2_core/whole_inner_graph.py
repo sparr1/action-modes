@@ -119,6 +119,10 @@ class WholeInnerGraph:
         engine._initial_inner_alpha = lambda: self.alpha_input
         self.actor_loss_scale_input = None
         if engine._sac_actor_loss_scale_enabled:
+            if not engine.cfg.compile:
+                # The eager normalization kernel cannot copy a Python list
+                # onto the GPU during capture. Keep its levels device-resident.
+                engine._graph_scale_levels = root.new_tensor([5., 95.])
             self.actor_loss_scale_input = engine._critic_owner.actor_loss_scale.detach().clone()
             # The live engine selects the inherited/carried initial value before
             # every call. Capture must not close over the worker's warmup carry.
