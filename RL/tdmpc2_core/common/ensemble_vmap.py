@@ -128,6 +128,22 @@ def stack_parameters(modules, *, detached=False):
     }
 
 
+def pack_frozen_ensemble(ensemble):
+    """Snapshot the outer Q for a single solve. Never cache mutable inner Qs."""
+    from .layers import NormedLinear
+
+    spec = grouped_vmap_spec((ensemble,), NormedLinear)
+    if (spec is None or ensemble._vmap_preflight != "dense"
+            or any(m.training for m in ensemble.modules())):
+        raise ValueError("Packed prior requires a checked dense ensemble in evaluation mode.")
+    return stack_parameters(ensemble.modules_list, detached=True), spec
+
+
+def packed_forward(packed, inputs):
+    parameters, spec = packed
+    return _tensor_mlp_vmap(parameters, inputs, spec, False)
+
+
 def vectorized_forward(modules, inputs, specifications, *, head_inputs=False, detached=False):
     """Execute supported heads with shared inputs or independent leading heads.
 

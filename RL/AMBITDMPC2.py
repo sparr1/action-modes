@@ -227,6 +227,7 @@ _AMBI_DEFAULTS = {
     "inner_critic_bernoulli_p": 0.0,
     "inner_actor_adaptation": "clone",
     "inner_critic_adaptation": "clone",
+    "inner_critic_execution": "standard",
     "inner_critic_dropout_enabled": True,
     # ``None`` is resolved by operator: learned/root-local for SAC and disabled
     # for operators without an entropy objective.
@@ -488,6 +489,52 @@ def _normalize_choice(value, key, choices):
     if value not in choices:
         raise ValueError(f"{key} must be one of {sorted(choices)}, got {value!r}.")
     return value
+
+
+def _validate_inner_critic_execution(cfg):
+    """Limit accelerated execution to the fresh dense SAC solve it implements."""
+    mode = _normalize_choice(
+        cfg.inner_critic_execution, "inner_critic_execution",
+        {"standard", "batched", "packed", "selective"},
+    )
+    cfg.inner_critic_execution = mode
+    if mode == "standard":
+        return
+    requirements = {
+        "obs": "state", "episodic": False, "critic_ensemble_backend": "vmap",
+        "critic_value_mode": "single", "aux_return_mode": "off",
+        "outer_actor_objective": "q_maximization", "outer_critic_target": "reward_only",
+        "inner_operator": "sac", "inner_schedule_mode": "canonical",
+        "inner_sac_critic_target": "reward_only", "inner_sac_return_estimator": "one_step",
+        "inner_finite_horizon": True, "inner_bootstrap_source": "inner_target",
+        "inner_horizon_conditioning": "none", "inner_explorer_mode": "none",
+        "inner_actor_source": "sac", "inner_critic_source": "sac",
+        "inner_horizon_actor_source": "sac", "inner_horizon_critic_source": "sac",
+        "inner_execution_policy_source": "primary", "inner_update_timing": "round",
+        "inner_actor_initialization": "prior", "inner_critic_initialization": "prior",
+        "inner_actor_adaptation": "clone", "inner_critic_adaptation": "clone",
+        "inner_critic_target_initialization": "online", "inner_critic_bernoulli_p": 0.0,
+        "inner_actor_writeback_coef": 0.0, "inner_critic_writeback_coef": 0.0,
+        "inner_outer_replay_fraction": 0.0, "inner_solve_interval": 1,
+    }
+    for component in ("actor", "critic", "temperature", "replay", "actor_optimizer",
+                      "critic_optimizer", "temperature_optimizer", "actor_loss_scale"):
+        requirements[f"inner_{component}_scope"] = "action"
+    if mode == "selective":
+        # The routing kernel uses one reduction and policy parameterization
+        # for the local continuation and the frozen-prior horizon tail.
+        if cfg.inner_q_target_reduction not in {"min_all", "mean_all"}:
+            raise ValueError("inner_critic_execution='selective' requires min_all or mean_all targets.")
+        requirements["mppi_terminal_q_reduction"] = cfg.inner_q_target_reduction
+        for key in ("log_std_min", "log_std_max", "log_std_mapping"):
+            requirements[f"inner_{key}"] = getattr(cfg, key)
+    for key, expected in requirements.items():
+        if getattr(cfg, key) != expected:
+            raise ValueError(f"inner_critic_execution={mode!r} requires {key}={expected!r}.")
+    if cfg.inner_critic_updates_per_action <= 0:
+        raise ValueError(f"inner_critic_execution={mode!r} requires active critic updates.")
+    if getattr(cfg, "use_sde", False) or getattr(cfg, "use_gsde", False):
+        raise ValueError(f"inner_critic_execution={mode!r} does not support gSDE.")
 
 
 def _validate_horizon_conditioning_config(cfg):
@@ -3248,6 +3295,8 @@ class AMBITDMPC2(TDMPC2Baseline):
                     raise ValueError(f"inner_critic_bernoulli_p>0 requires {key}={required!r}.")
             if cfg.inner_rounds <= 0 or cfg.inner_critic_updates_per_action <= 0:
                 raise ValueError("inner_critic_bernoulli_p>0 requires an active SAC solve with critic updates.")
+
+        _validate_inner_critic_execution(cfg)
 
         # Read-only aliases keep legacy integrations working for one release.
         # Canonical agent code must not use these for scheduling mixed updates.

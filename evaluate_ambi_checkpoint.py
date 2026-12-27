@@ -780,6 +780,7 @@ def evaluate_preset(
     model = None
     graph_controller = None
     graph_setup_seconds = 0.0
+    native_warmup_seconds = 0.0
     primary_error = None
     pending_events = []
     phase_id = "initialization"
@@ -790,6 +791,8 @@ def evaluate_preset(
         model, run_config = _initialize_frozen_model(
             resolved, env, checkpoint, controller_seed, device=device
         )
+        cfg = getattr(model, "cfg", None)
+        resolved_config = vars(cfg) if cfg is not None else params
         digest_before = _outer_state_digest(model)
         q_scale_provenance = _tdambi_q_scale_provenance(model)
         updates_before = int(model.agent.num_updates)
@@ -808,7 +811,7 @@ def evaluate_preset(
         if bundle is not None:
             from RL.tdmpc2_core.inner_trace import InnerActionTrace
             bundle_run["initialization_seconds"] = time.perf_counter() - started
-            bundle_run["resolved_config"] = _jsonable(vars(model.cfg))
+            bundle_run["resolved_config"] = _jsonable(resolved_config)
             if togo_return_rollouts:
                 bundle_run["togo_return_probe"] = {
                     "version": 2, "rollouts": togo_return_rollouts,
@@ -829,17 +832,22 @@ def evaluate_preset(
                 for root in root_bank["roots"]:
                     if tuple(root["shape"]) != tuple(env.observation_space.shape):
                         raise ValueError("Bank observation shape does not match checkpoint environment.")
-            # One unscored action pays lazy compilation before the measured
-            # solves. Reset RNG afterwards; warmup never enters return statistics.
-            if sampling is not None:
-                warm_observation = first_observation
-            elif root_bank is not None:
-                warm_observation = np.asarray(root_bank["roots"][0]["observation"], dtype=np.float32)
-            else:
-                warm_observation = env.reset(seed=int(seeds[0]))[0]
-            started = time.perf_counter()
-            model.predict(warm_observation, deterministic=deterministic, episode_start=True)
-            bundle_run["warmup_including_compile_seconds"] = time.perf_counter() - started
+            # Accelerated graphs warm up and compile their own worker before
+            # capture. Preserve the legacy unscored prediction everywhere else.
+            execution = resolved_config.get("inner_critic_execution", params.get("inner_critic_execution"))
+            if not (graph_evaluation and execution in ("batched", "packed", "selective")):
+                if sampling is not None:
+                    warm_observation = first_observation
+                elif root_bank is not None:
+                    warm_observation = np.asarray(root_bank["roots"][0]["observation"], dtype=np.float32)
+                else:
+                    warm_observation = env.reset(seed=int(seeds[0]))[0]
+                started = time.perf_counter()
+                model.predict(warm_observation, deterministic=deterministic, episode_start=True)
+                native_warmup_seconds = time.perf_counter() - started
+            bundle_run.update(native_warmup_seconds=native_warmup_seconds,
+                              graph_setup_seconds=0.0,
+                              warmup_including_compile_seconds=native_warmup_seconds)
 
         if root_bank is not None:
             for root in root_bank["roots"]:
@@ -923,7 +931,8 @@ def evaluate_preset(
                     graph_controller = FrozenGraphController(model, observation, episode_seed)
                     graph_setup_seconds = time.perf_counter() - setup_started
                     if bundle_run is not None:
-                        bundle_run["warmup_including_compile_seconds"] = graph_setup_seconds
+                        bundle_run["graph_setup_seconds"] = graph_setup_seconds
+                        bundle_run["warmup_including_compile_seconds"] = native_warmup_seconds + graph_setup_seconds
                 if sampling is None or chain_episode_index == 0:
                     graph_controller.reset_episode(episode_seed)
             terminated = truncated = False
@@ -1088,12 +1097,14 @@ def evaluate_preset(
             "execution_action": execution_action,
             **({"execution_backend": execution_backend,
                 "graph_setup_seconds": graph_setup_seconds,
+                "native_warmup_seconds": native_warmup_seconds,
+                "warmup_including_compile_seconds": native_warmup_seconds + graph_setup_seconds,
                 "graph_replays": graph_controller.runner.calls}
                if graph_evaluation else {}),
             "outer_updates_before": updates_before,
             "outer_updates_after": updates_after,
             "outer_state_unchanged": True,
-            "resolved_config": _jsonable(vars(model.cfg)),
+            "resolved_config": _jsonable(resolved_config),
             **({"togo_return_probe": bundle_run["togo_return_probe"],
                 "togo_round_summaries": _togo_round_summaries(togo_rows)}
                if togo_return_rollouts else {}),

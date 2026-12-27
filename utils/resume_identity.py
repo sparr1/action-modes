@@ -368,6 +368,7 @@ def scientific_trial_parameters(
                     ("inner_actor_initialization", "prior"),
                     ("inner_actor_initial_std", None),
                     ("inner_critic_initialization", "prior"),
+                    ("inner_critic_execution", "standard"),
                     ("inner_critic_bernoulli_p", 0.0),
                     ("inner_temperature_updates_per_actor", 1),
                     ("inner_mppi_eval_action", "mean"),

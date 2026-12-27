@@ -17,6 +17,8 @@ import torch
 
 from .common import init as td_init
 from .common import math as td_math
+from .common.ensemble_vmap import pack_frozen_ensemble, packed_forward
+from .common.selective_bootstrap import check_selective_modules, selective_bootstrap
 from .common.compile_regions import CompileRegion
 from .common.bernoulli_transfer import reset_critic_with_bernoulli_
 from .common.entropy import policy_entropy
@@ -160,6 +162,9 @@ class InnerImprovementEngine(RetraceInnerMixin):
         self._whole_graph_resume = None
         self._whole_graph_worker = False
         self.cfg = agent.cfg
+        self._critic_execution = getattr(self.cfg, "inner_critic_execution", "standard")
+        self._packed_prior = None
+        self._bootstrap_policy_spec = None
         self.model = agent.model
         self.device = agent.device
         self.rng = self._new_rng(self.cfg.seed)
@@ -622,6 +627,8 @@ class InnerImprovementEngine(RetraceInnerMixin):
     def clear_all(self):
         self._whole_graph_runner = None
         self._whole_graph_resume = None
+        self._packed_prior = None
+        self._bootstrap_policy_spec = None
         self._carried_actor_loss_scale = None
         self._clear_held_policy(drop_pool=True)
         self.state = InnerWorkspace()
@@ -2277,6 +2284,16 @@ class InnerImprovementEngine(RetraceInnerMixin):
                 and cfg.critic_ensemble_backend == "vmap"):
             # Also covers the evaluator's ordinary unscored warmup action.
             state.critic.enable_lora_vmap()
+        if self._critic_execution != "standard":
+            # The two action-scoped copies deliberately lose the source's
+            # preflight on deepcopy. Check both before tracing either loss.
+            state.critic.enable_dense_vmap()
+            state.critic_target.enable_dense_vmap()
+        if self._critic_execution in ("packed", "selective"):
+            # Inside the captured solve: every replay reads the *current*
+            # outer weights. Only the pack is shared across updates; prior
+            # actions and predictions must be sampled anew for each batch.
+            self._packed_prior = pack_frozen_ensemble(self._critic_base)
         if (
             state.critic_target is not None
             and bool(getattr(cfg, "compile", False))
@@ -2454,6 +2471,10 @@ class InnerImprovementEngine(RetraceInnerMixin):
         )
         if state.critic_target is not None:
             state.critic_target.eval()
+        if self._critic_execution == "selective":
+            self._bootstrap_policy_spec = check_selective_modules(
+                self.model, state.actor, state.critic_target,
+            )
         if state.actor_target is not None:
             state.actor_target.eval()
         self._prepare_explorer_workspace()
@@ -3600,6 +3621,11 @@ class InnerImprovementEngine(RetraceInnerMixin):
                     reduction=self.cfg.mppi_terminal_q_reduction,
                 )
             action, _ = self.model.pi(next_z, noise=noise)
+            if self._packed_prior is not None:
+                logits = packed_forward(self._packed_prior, self.model.joint_input(next_z, action))
+                return self.model.q_backend.reduce(
+                    self.model.q_backend.decode(logits), self.cfg.mppi_terminal_q_reduction,
+                )
             kwargs = {"projection": "return"} if self._split_values else {}
             reduction = "min_pair" if self._split_values else self.cfg.mppi_terminal_q_reduction
             return self.model.Q(next_z, action, reduction=reduction, **kwargs)
@@ -3641,6 +3667,42 @@ class InnerImprovementEngine(RetraceInnerMixin):
         next_horizon_kwargs = self._horizon_kwargs(
             None if remaining_horizon is None else (remaining_horizon - 1).clamp_min(1)
         )
+        if self._critic_execution == "selective":
+            if horizon_end is None or prior_noise is None or pair_indices is not None:
+                raise ValueError("Selective bootstrap needs a finite horizon and full ensemble.")
+            with torch.no_grad():
+                bootstrap = selective_bootstrap(
+                    self.model, state.actor, state.critic_target, self._packed_prior,
+                    self._bootstrap_policy_spec, next_z, policy_noise, prior_noise,
+                    horizon_end, cfg.inner_q_target_reduction,
+                )
+                target_q = self._sac_target(reward, terminated, bootstrap)
+        else:
+            target_q = self._ordinary_sac_target(
+                next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
+                horizon_end, prior_noise, reward, terminated, next_horizon_kwargs,
+            )
+
+        predictions = self.model.q_predictions(
+            z, action, qs=state.critic, **current_horizon_kwargs,
+        )
+        critic_loss = self.model.critic_loss(predictions, target_q)
+        loss_coef = float(getattr(cfg, "inner_critic_loss_coef", 1.0))
+        if loss_coef != 1.0:
+            critic_loss = loss_coef * critic_loss
+        values = self.model.q_backend.decode(predictions.detach())
+        clip_fraction = values.new_zeros(())
+        if cfg.q_representation == "distributional":
+            symlog_target = td_math.symlog(target_q.detach())
+            clip_fraction = (
+                (symlog_target <= float(cfg.q_vmin))
+                | (symlog_target >= float(cfg.q_vmax))
+            ).float().mean()
+        return critic_loss, values, target_q, clip_fraction
+
+    def _ordinary_sac_target(self, next_z, policy_noise, pair_indices, alpha, actor_loss_scale,
+                             horizon_end, prior_noise, reward, terminated, next_horizon_kwargs):
+        state, cfg = self.state, self.cfg
         with torch.no_grad():
             next_action, next_info = self.model.pi(
                 next_z,
@@ -3678,24 +3740,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
             if horizon_end is not None:
                 prior_value = self._prior_bootstrap(next_z, prior_noise)
                 bootstrap = torch.where(horizon_end.bool(), prior_value, bootstrap)
-            target_q = self._sac_target(reward, terminated, bootstrap)
-
-        predictions = self.model.q_predictions(
-            z, action, qs=state.critic, **current_horizon_kwargs,
-        )
-        critic_loss = self.model.critic_loss(predictions, target_q)
-        loss_coef = float(getattr(cfg, "inner_critic_loss_coef", 1.0))
-        if loss_coef != 1.0:
-            critic_loss = loss_coef * critic_loss
-        values = self.model.q_backend.decode(predictions.detach())
-        clip_fraction = values.new_zeros(())
-        if cfg.q_representation == "distributional":
-            symlog_target = td_math.symlog(target_q.detach())
-            clip_fraction = (
-                (symlog_target <= float(cfg.q_vmin))
-                | (symlog_target >= float(cfg.q_vmax))
-            ).float().mean()
-        return critic_loss, values, target_q, clip_fraction
+            return self._sac_target(reward, terminated, bootstrap)
 
     def _split_sac_targets(self, reward, terminated, next_components, next_entropy,
                            alpha, horizon_end=None, prior_value=None, *, actor_loss_scale=None):

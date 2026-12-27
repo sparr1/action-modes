@@ -397,6 +397,8 @@ def planner_identity(config, result, algorithm, action_rule):
     _require(operator in {"sac", "td3", "xqc", "mppi"}, "Unknown resolved inner operator")
     active = {key: value for key, value in normalize_aux_return_identity(config).items()
               if key.startswith("inner_")}
+    if active.get("inner_critic_execution", "standard") == "standard":
+        active.pop("inner_critic_execution", None)
     if active.get("inner_critic_bernoulli_p", 0.0) == 0.0:
         active.pop("inner_critic_bernoulli_p", None)
     if config.get("inner_solve_interval", 1) == 1:

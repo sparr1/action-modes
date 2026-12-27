@@ -82,6 +82,7 @@ class AMBITDMPC2Agent(torch.nn.Module):
                 "AMBI inner-loop RNG isolation currently supports CPU and CUDA devices only."
             )
         self.model = SoftWorldModel(cfg).to(self.device)
+        self._prepare_outer_critic_execution()
         if bool(getattr(cfg, "compile", False)):
             strict = bool(getattr(cfg, "compile_strict", False))
             self.model._Qs.enable_compile(strict=strict)
@@ -964,6 +965,15 @@ class AMBITDMPC2Agent(torch.nn.Module):
             expected_updates=state.get("num_updates", 0),
         )
 
+    def _prepare_outer_critic_execution(self):
+        # Outer pretraining traces both the target and detached actor paths
+        # before the first planned action. Preflight while both are still eager.
+        if getattr(self.cfg, "inner_critic_execution", "standard") != "standard":
+            if self.cfg.inner_operator != "sac":
+                raise ValueError("Accelerated inner_critic_execution requires SAC.")
+            self.model._Qs.enable_dense_vmap()
+            self.model._target_Qs.enable_dense_vmap()
+
     def _critic_target_spec(self):
         """Return Bellman-target semantics recorded for reproducibility."""
         spec = {
@@ -972,6 +982,10 @@ class AMBITDMPC2Agent(torch.nn.Module):
             "entropy_semantics": critic_entropy_spec(vars(self.cfg)),
             "critic_ensemble_backend": getattr(self.cfg, "critic_ensemble_backend", "loop"),
         }
+        # Preserve the exact historical checkpoint identity for ordinary solves.
+        execution = getattr(self.cfg, "inner_critic_execution", "standard")
+        if execution != "standard":
+            spec["inner_critic_execution"] = execution
         if pave_enabled(self.cfg):
             from utils.pave_identity import pave_training_signature
             spec["outer_pave"] = pave_training_signature(vars(self.cfg))
@@ -1588,6 +1602,7 @@ class AMBITDMPC2Agent(torch.nn.Module):
 
         # All compatibility checks finish before any live state is mutated.
         self.model.load_state_dict(incoming)
+        self._prepare_outer_critic_execution()
         if "optim" in state:
             load_optimizer_state_preserving_hyperparameters(
                 self.optim, state["optim"]

@@ -86,6 +86,52 @@ Frozen-checkpoint research presets also accept this override. Inner-evaluation
 publication identities distinguish vmap results from loop results; historical
 artifacts without the field retain their loop identity.
 
+### Dense SAC execution stages
+
+`alg_params.inner_critic_execution` controls the training and evaluation
+implementations. It defaults to `standard`, including when loading legacy
+configs. New modes are opt-in for state-based, finite-horizon, fresh K1 SAC
+with a single reward-only critic ensemble, action-scoped clones and an inner
+target. See `_validate_inner_critic_execution` in `RL/AMBITDMPC2.py` for the
+full contract. Unsupported combinations raise before the first solve.
+
+| Mode | Additional work avoided |
+| --- | --- |
+| `standard` | Historical execution, including the original vmap eligibility checks during tracing. |
+| `batched` | Check the outer ensembles before pretraining and both new inner copies before compilation. A bound-method check inside Torch 2.3 tracing can otherwise select the loop. |
+| `packed` | Also stack detached outer online Q parameters once inside each solve. Every graph replay refreshes them from live weights. The trainable critic and EMA target are read on each update. |
+| `selective` | Also route each bootstrap row to the prior at the horizon boundary and to the inner target elsewhere. Both policies must use identical log-standard-deviation settings and both critics the same full-ensemble reduction. |
+
+The selective implementation uses three fixed blocks of ceil(B/2) rows. The
+two branches each own one block. At most one branch needs the extra block.
+For B=256 this executes 384 policy and Q rows instead of 512, including
+padding. It restores replay order before decoding and retains the two complete
+noise draws, terminal masking, Adam updates, dense target EMA, diagnostics and
+metrics. Existing policy/Q evaluation counters continue to describe logical
+candidates, including the two bootstrap alternatives per transition. They
+are not physical kernel counters. Parameter selection and padding have costs.
+Measure speed on the intended GPU before choosing a mode.
+
+The layout of portable weights is unchanged. Execution modes distinguish
+exact-resume and evaluation identities. Different GEMM shapes and vectorized
+dropout can change floating-point values and seeded outcomes. Compare returns
+under matched protocols before adopting a new default. Accelerated frozen
+graph bundles skip the extra native unscored prediction and still run graph
+warmup and capture. The evaluator reports native warmup and graph setup
+separately as well as their sum.
+
+Run `WANDB_MODE=disabled python slurm/benchmark_q10_execution.py --help` from
+the repository root in the locked DMControl environment on a scheduled GPU.
+Use a fresh process for each arm on the same card, with the seed-55 300k
+Humanoid Walk Q10 checkpoint and matching metadata hashes. Run `standard`
+and `batched` first. For `packed` and `selective` pass the matching
+`--reference batched.json` and keep its adjacent gradient array on scratch.
+Use the same `--execution mean` or `--execution sample` for each comparison.
+The benchmark checks replay, prior refresh, bootstrap noise, first-step
+targets and gradients, and the final actions before accepting times.
+Sampled execution measures the training controller on frozen weights. It
+excludes the persistent outer learner, environment, encoding and logging.
+
 ### Q10 LoRA latency benchmark
 
 Run `WANDB_MODE=disabled python slurm/benchmark_q10_lora.py --help` in the
