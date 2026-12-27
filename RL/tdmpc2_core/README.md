@@ -59,7 +59,7 @@ forwards preserve gradients into actions while freezing critic parameters.
 PAVE uses a separate eager entry point with independent action coordinates per
 head, retaining its higher derivatives and separate observation views.
 
-The implementation differentiably stacks the original parameters on each
+By default the implementation differentiably stacks the original parameters on each
 forward. It does not create replacement leaf parameters, cache stale stacked
 weights, or change optimizer slots, target updates, initialization, state-dict
 keys, or Q decoding. Stacking cost is part of execution. A pure tensor compiler
@@ -102,11 +102,22 @@ full contract. Unsupported combinations raise before the first solve.
 | `batched` | Check the outer ensembles before pretraining and both new inner copies before compilation. A bound-method check inside Torch 2.3 tracing can otherwise select the loop. |
 | `packed` | Also stack detached outer online Q parameters once inside each solve. Every graph replay refreshes them from live weights. The trainable critic and EMA target are read on each update. |
 | `selective` | Also route each bootstrap Q row to the prior at the horizon boundary and to the inner target elsewhere. Both policies must use identical log-standard-deviation settings and both critics the same full-ensemble reduction. |
+| `lora_ema` | Start from `packed`. Form each layer's effective online matrices in one batched product across heads. Store the dense moving target in contiguous head order so bootstrap calls read it directly. |
+| `lora_cached` | Also reuse the current prior's frozen matrices in the online critic. Keep trainable weights and both adapter factors live. |
+| `lora_merged` | Also reuse the last post-step online matrices for actor gradients until the next critic step. Each forward still samples its own dropout masks. |
+
+The three LoRA-only modes require a target update after every critic step.
+They support both adapter placements. A hidden-only adapter leaves the
+input layer fully trainable. All three average the effective weights
+`W0 + scale * B @ A` and the other dense parameters. The actor uses the
+online weights before averaging. Each solve reads fresh prior matrices
+and resets the target. Dense projections can round differently than
+separate low-rank projections, particularly at reduced matmul precision.
 
 For `inner_critic_adaptation="lora_rl"`, each accelerated mode checks the
 online adapter heads and dense EMA target separately. The actor and frozen
 prior stay dense. Packing reads the prior inside every solve. It never
-caches adapter factors or the EMA across optimizer steps. Fresh adapter
+reuses stale adapter factors or EMA values. Fresh adapter
 initialization, AdamW parameter groups and dense effective-weight target
 updates follow the original LoRA-RL recipe. These explicitly selected modes
 allow sampled training graphs as well as frozen mean execution. The legacy
@@ -152,6 +163,17 @@ The benchmark checks replay, prior refresh, bootstrap noise, first-step
 targets and gradients, and the final actions before accepting times.
 Sampled execution measures the training controller on frozen weights. It
 excludes the persistent outer learner, environment, encoding and logging.
+
+To measure the three LoRA stages against `packed`, first run
+`--arm packed --rank 16 --execution mean --output packed.json`. This
+baseline can omit the batched reference. Then run each new mode with
+`--reference packed.json`, the same rank and action rule, and its own
+output path. Retain the packed gradient and rollout arrays. Repeat the
+whole comparison separately for rank 96 or sampled actions. The
+`actor_q_input_grad` microbenchmark measures a detached online Q
+forward and the gradient of the sum of its logits with respect to the
+joint input. It excludes Q decoding, the actor and optimizer. The full
+critic update includes the separately timed target EMA.
 
 ### Q10 LoRA latency benchmark
 

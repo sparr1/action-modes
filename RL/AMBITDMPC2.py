@@ -17,6 +17,7 @@ import torch
 from RL.TDMPC2 import TDMPC2Baseline, _normalize_horizon_params
 from RL.tdmpc2_core.ambi_agent import AMBITDMPC2Agent
 from RL.tdmpc2_core.common.inner_utils import updates_for_transitions
+from RL.tdmpc2_core.common.lora import LORA_EXECUTION_MODES
 from RL.tdmpc2_core.common.soft_world_model import normalize_log_std_mapping
 from RL.tdmpc2_core.common.value_semantics import ValueSpecification
 from RL.tdmpc2_core.common.auxiliary_config import (
@@ -495,7 +496,7 @@ def _validate_inner_critic_execution(cfg):
     """Limit accelerated execution to the supported fresh SAC solves."""
     mode = _normalize_choice(
         cfg.inner_critic_execution, "inner_critic_execution",
-        {"standard", "batched", "packed", "selective"},
+        {"standard", "batched", "packed", "selective", *LORA_EXECUTION_MODES},
     )
     cfg.inner_critic_execution = mode
     if mode == "standard":
@@ -522,6 +523,8 @@ def _validate_inner_critic_execution(cfg):
     for component in ("actor", "critic", "temperature", "replay", "actor_optimizer",
                       "critic_optimizer", "temperature_optimizer", "actor_loss_scale"):
         requirements[f"inner_{component}_scope"] = "action"
+    if mode in LORA_EXECUTION_MODES:
+        requirements.update(inner_critic_adaptation="lora_rl", inner_critic_target_update_interval=1)
     if mode == "selective":
         # The routing kernel uses one reduction and policy parameterization
         # for the local continuation and the frozen-prior horizon tail.

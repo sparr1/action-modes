@@ -119,6 +119,15 @@ def critic_timings(worker):
     def target():
         worker._maybe_update_targets(critic_updated=True, actor_updated=False)
 
+    actor_inputs = inputs.detach().requires_grad_()
+
+    def actor_q_input_grad():
+        # Isolate the actor's Q path, including its backward into the joint
+        # input but excluding the policy, Q decoding and optimizer. Reuse
+        # the post-step online weights produced by the preceding target EMA.
+        logits = state.critic.forward_detached(actor_inputs)
+        return torch.autograd.grad(logits.sum(), actor_inputs)[0]
+
     # Forward includes inherited dropout, with no gradient tape. The full step
     # also samples replay, constructs SAC targets, backpropagates, clips,
     # updates the optimizer and performs one dense target EMA.
@@ -128,7 +137,9 @@ def critic_timings(worker):
     target_ms = measure_graph(target, 100)
     if state.critic_target_steps == before:
         raise RuntimeError("Target update was skipped.")
-    return dict(forward=forward_ms, critic_update=update_ms, target_ema=target_ms)
+    actor_q_ms = measure_graph(actor_q_input_grad, 100)
+    return dict(forward=forward_ms, critic_update=update_ms, target_ema=target_ms,
+                actor_q_input_grad=actor_q_ms)
 
 
 def solve_timings(runner, roots, repeats):

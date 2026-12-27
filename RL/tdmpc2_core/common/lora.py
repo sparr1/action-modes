@@ -13,7 +13,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .ensemble_vmap import pack_frozen_ensemble, stack_parameters
 from .layers import Ensemble, NormedLinear
+
+
+LORA_EXECUTION_MODES = ("lora_ema", "lora_cached", "lora_merged")
 
 
 class LoRARLLinear(nn.Module):
@@ -196,6 +200,68 @@ def update_lora_rl_target_(adapted, dense_target, tau):
     for name, value in source.items():
         if not value.is_floating_point():
             destination[name].copy_(value)
+
+
+@torch.no_grad()
+def prepare_lora_packs_(adapted, target, prior, mode):
+    """Bind solve-local kernels and give the frozen target contiguous head storage."""
+    weights, spec = prior
+    adapted._merged_weights = None
+    online_spec = adapted._vmap_spec()
+    if (adapted._vmap_preflight != "lora" or len(online_spec) != len(spec)
+            or target._vmap_spec() != spec or any(p.requires_grad for p in target.parameters())):
+        raise ValueError("Expected matched LoRA online, frozen dense target and prior ensembles.")
+    if target._packed_weights is None:
+        # Rebind once, before compilation/capture. The dense target modules
+        # and the packed bootstrap then read and write the same storage.
+        packed, _ = pack_frozen_ensemble(target)
+        _validate_dense_state(weights, packed)
+        for index, head in enumerate(target):
+            for name, param in head.named_parameters():
+                param.set_(packed[name][index])
+        target._packed_weights = packed
+    else:
+        # Reset B is zero, so the new effective critic equals the current prior.
+        torch._foreach_copy_(list(target._packed_weights.values()),
+                             [weights[k] for k in target._packed_weights])
+    if mode in ("lora_cached", "lora_merged"):
+        adapted._packed_weights = {
+            f"{i}.base.weight": weights[f"{i}.weight"]
+            for i, layer in enumerate(online_spec) if layer[-1] is not None
+        }
+
+
+@torch.no_grad()
+def update_packed_lora_target_(adapted, target, prior, tau, *, merge):
+    """Average the post-step effective weights, with one batched BA per adapted layer."""
+    tau = float(tau)
+    if not math.isfinite(tau) or not 0 <= tau <= 1:
+        raise ValueError("LoRA-RL target tau must be in [0, 1].")
+    weights, _ = prior
+    # Always use the packed base for the EMA. Online training forwards
+    # separately opt into the same reuse, with differentiable factor stacks.
+    frozen = {f"{i}.base.weight": weights[f"{i}.weight"]
+              for i, layer in enumerate(adapted[0]) if isinstance(layer, LoRARLLinear)}
+    params = stack_parameters(adapted.modules_list, detached=True, frozen=frozen)
+    effective = {
+        key.replace(".base.", "."): value for key, value in params.items()
+        if ".lora_" not in key and key not in frozen
+    }
+    for i, layer in enumerate(adapted[0]):
+        if isinstance(layer, LoRARLLinear):
+            effective[f"{i}.weight"] = torch.baddbmm(
+                weights[f"{i}.weight"], params[f"{i}.lora_B"], params[f"{i}.lora_A"],
+                alpha=layer.scaling,
+            )
+    destination = target._packed_weights
+    update = [effective[k] for k in destination]
+    if tau == 1:
+        torch._foreach_copy_(list(destination.values()), update)
+    else:
+        torch._foreach_lerp_(list(destination.values()), update, tau)
+    if merge:
+        # Keep the pre-EMA online value, never the smoothed bootstrap value.
+        adapted._merged_weights = effective
 
 
 def lora_rl_parameter_groups(adapted, weight_decay):

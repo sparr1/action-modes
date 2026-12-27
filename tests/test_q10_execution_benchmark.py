@@ -20,12 +20,23 @@ def command(arm):
 
 @pytest.mark.parametrize("arm", bench.ARMS)
 def test_recipe_and_reference_contract(arm):
+    if arm in lora.LORA_EXECUTION_MODES:
+        with pytest.raises(SystemExit):
+            bench.parse_args(command(arm) + ["--reference", "ref.json"])
+        with pytest.raises(SystemExit):
+            bench.parse_args(command(arm) + ["--rank", "16"])
+        with pytest.raises(RuntimeError, match="rank"):
+            bench.check_config(SimpleNamespace(**bench.RECIPE, inner_critic_execution=arm), arm)
+        return
     extra = ["--reference", "ref.json"] if arm in ("packed", "selective") else []
     args = bench.parse_args(command(arm) + extra)
     assert args.execution == "mean" and args.repeats == 5
     assert bench.parse_args(command(arm) + extra + ["--execution", "sample"]).execution == "sample"
-    with pytest.raises(SystemExit):
-        bench.parse_args(command(arm) + ([] if extra else ["--reference", "ref.json"]))
+    if arm == "packed":
+        assert bench.parse_args(command(arm)).reference is None
+    else:
+        with pytest.raises(SystemExit):
+            bench.parse_args(command(arm) + ([] if extra else ["--reference", "ref.json"]))
     cfg = SimpleNamespace(**bench.RECIPE, inner_critic_execution=arm)
     bench.check_config(cfg, arm)
     for key in ("wandb", "wandb_mode", "inner_rounds", "compile_strict", "inner_critic_execution",
@@ -46,7 +57,7 @@ def test_disabled_wandb_required(monkeypatch):
 @pytest.mark.parametrize("arm", bench.ARMS)
 def test_lora_recipe_and_frozen_controls(rank, arm):
     args = command(arm) + ["--rank", str(rank), "--execution", "sample"]
-    if arm in ("packed", "selective"):
+    if arm in ("packed", "selective", *lora.LORA_EXECUTION_MODES):
         args += ["--reference", "ref.json"]
     assert bench.parse_args(args).rank == rank
     assert bench.parse_args(command("standard")).rank == 0
@@ -151,6 +162,23 @@ def test_rank_must_match_reference_including_legacy_dense(tmp_path):
     bench.compare(result, gradients, path, rollout)
 
 
+@pytest.mark.parametrize("arm", lora.LORA_EXECUTION_MODES)
+def test_reuse_requires_matched_packed_reference(tmp_path, arm):
+    result, gradients, path, rollout = comparison_pair(tmp_path)
+    result.update(rank=16, arm=arm)
+    baseline = dict(json.loads(path.read_text()), rank=16)
+    for reference in (baseline, dict(baseline, arm="packed", rank=96),
+                      dict(baseline, arm="packed", execution="wrong")):
+        path.write_text(json.dumps(reference))
+        with pytest.raises(ValueError, match="packed"):
+            bench.compare(result, gradients, path, rollout)
+    path.write_text(json.dumps(dict(baseline, arm="packed")))
+    assert all(row["passed"] for row in bench.compare(result, gradients, path, rollout).values())
+    result["checks"]["actions"][0][0] += .003
+    with pytest.raises(RuntimeError, match="Diverged"):
+        bench.compare(result, gradients, path, rollout)
+
+
 @pytest.mark.parametrize("key", ("rng_digest", "noise_digest", "initial_rollout_digest", "loss",
                                  "gradients", "targets", "changed_prior_targets", "actions", "execution",
                                  "rollout", "rollout_noise_digest"))
@@ -171,14 +199,23 @@ def test_comparison_rejects_wrong_run_or_divergent_values(tmp_path, key):
 @pytest.mark.parametrize("rank", [0, 16, 96])
 @pytest.mark.parametrize("arm", bench.ARMS)
 def test_execution_flags_detect_fallback(arm, rank):
-    module = SimpleNamespace(_vmap_preflight=None if arm == "standard" else "dense")
+    module = SimpleNamespace(_vmap_preflight=None if arm == "standard" else "dense",
+                             _packed_weights=object() if arm in lora.LORA_EXECUTION_MODES else None)
+    online = SimpleNamespace(_vmap_preflight="lora" if rank else module._vmap_preflight,
+                             _packed_weights=object() if arm in ("lora_cached", "lora_merged") else None,
+                             _merged_weights=object() if arm == "lora_merged" else None)
     worker = SimpleNamespace(
         _critic_execution=arm, _critic_base=module,
-        _packed_prior=object() if arm in ("packed", "selective") else None,
-        _action_pool=SimpleNamespace(critic=SimpleNamespace(_vmap_preflight="lora") if rank else module,
-                                     critic_target=module),
+        _packed_prior=object() if arm in ("packed", "selective", *lora.LORA_EXECUTION_MODES) else None,
+        _action_pool=SimpleNamespace(critic=online, critic_target=module),
     )
     assert bench.execution_flags(worker, arm, rank)["inner_critic_execution"] == arm
+    for ensemble, attr in [(module, "_packed_weights"), (online, "_packed_weights"), (online, "_merged_weights")]:
+        original = getattr(ensemble, attr)
+        setattr(ensemble, attr, object() if original is None else None)
+        with pytest.raises(RuntimeError, match="weight reuse"):
+            bench.execution_flags(worker, arm, rank)
+        setattr(ensemble, attr, original)
     if rank:
         with pytest.raises(RuntimeError, match="preflight"):
             bench.execution_flags(worker, arm, 0)
@@ -192,3 +229,28 @@ def test_execution_flags_detect_fallback(arm, rank):
     module._vmap_preflight = "bad"
     with pytest.raises(RuntimeError, match="preflight"):
         bench.execution_flags(worker, arm, rank)
+
+
+@pytest.mark.parametrize("arm", ("packed", *lora.LORA_EXECUTION_MODES))
+def test_microbench_uses_live_worker_after_full_replay(monkeypatch, arm):
+    from tests.test_lora_critic_execution import _worker
+
+    worker = _worker(arm)
+    worker.cfg.inner_rollouts_per_round = 768
+    worker.cfg.inner_replay_capacity = 3072
+    worker.act(torch.ones(1, worker.cfg.latent_dim), eval_mode=True, collect_diagnostics=False)
+    flags = bench.execution_flags(worker, arm, 4)
+
+    def inspect(operation, repetitions):
+        output = operation()
+        if output is not None:
+            assert output.isfinite().all()
+        return output
+
+    monkeypatch.setattr(bench.base, "measure_graph", inspect)
+    result = bench.base.critic_timings(worker)
+    assert result["forward"].shape == (10, 256, 101)
+    assert result["actor_q_input_grad"].shape == (256, worker.cfg.latent_dim + worker.cfg.action_dim)
+    assert result["actor_q_input_grad"].count_nonzero()
+    assert worker.state.critic_target_steps == 2
+    assert flags == bench.execution_flags(worker, arm, 4)

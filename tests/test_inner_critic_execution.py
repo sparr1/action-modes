@@ -154,3 +154,17 @@ def test_checkpoint_matrix_accepts_execution_override_without_changing_source():
     assert cfg.inner_actor_updates_per_action == 32
     assert cfg.inner_cuda_graph and cfg.compile_strict and not cfg.wandb
     assert "inner_critic_execution" not in context.trial_run_params["alg_params"]
+
+
+@pytest.mark.parametrize("mode", ("lora_ema", "lora_cached", "lora_merged"))
+def test_lora_weight_reuse_requires_fresh_online_adapters_and_per_step_ema(mode):
+    settings = _params(inner_critic_execution=mode, inner_critic_adaptation="lora_rl",
+                       inner_critic_lora_rank=4, inner_critic_target_update_interval=1)
+    cfg = _build_cfg(**settings)
+    assert cfg.inner_critic_execution == mode
+    assert _agent(**settings)._critic_target_spec()["inner_critic_execution"] == mode
+    for override in ({"inner_critic_adaptation": "clone"},
+                     {"inner_critic_initialization": "random"},
+                     {"inner_critic_target_update_interval": 2}):
+        with pytest.raises(ValueError, match="inner_critic_execution"):
+            _build_cfg(**dict(settings, **override))

@@ -10,7 +10,7 @@ from torch.func import functional_call
 from .compile_regions import (
 	_capture_rng_state, _preserve_host_rng_state, _restore_rng_state,
 )
-from .ensemble_vmap import ensemble_vmap_spec, vectorized_forward
+from .ensemble_vmap import ensemble_vmap_spec, packed_forward, vectorized_forward
 
 
 _DETACHED_PARAMETER_VIEWS = weakref.WeakKeyDictionary()
@@ -42,6 +42,10 @@ class Ensemble(nn.Module):
 	"""
 
 	_vmap_preflight = None
+	# Runtime-only storage for action-scoped LoRA execution. A dense target
+	# has a full pack, an online LoRA critic only packs frozen base kernels.
+	_packed_weights = None
+	_merged_weights = None
 
 	def __init__(self, modules, *, backend="loop", **kwargs):
 		super().__init__()
@@ -67,6 +71,8 @@ class Ensemble(nn.Module):
 		state["_compiled_detached_forward"] = None
 		# Dense targets are deep copies of adapted critics with adapters removed.
 		state.pop("_vmap_preflight", None)
+		state.pop("_packed_weights", None)
+		state.pop("_merged_weights", None)
 		return state
 
 	def __setstate__(self, state):
@@ -101,6 +107,7 @@ class Ensemble(nn.Module):
 
 	def _apply(self, fn, recurse=True):
 		result = super()._apply(fn, recurse=recurse)
+		self._packed_weights = self._merged_weights = None
 		# Module._apply may replace Parameter objects or their backing storage.
 		# Recreate cached detached aliases before the next actor-gradient pass.
 		for module in self.modules_list:
@@ -133,11 +140,23 @@ class Ensemble(nn.Module):
 			raise ValueError(f"Expected homogeneous {self._vmap_preflight} heads after vmap preflight.")
 		return spec
 
+	def _vmap_forward(self, inputs, spec, *, detached):
+		if detached and self._merged_weights is not None:
+			# Preserve online dropout and input gradients. Only the adapter
+			# projections have been folded into the two dense weights.
+			dense_spec = tuple((*layer[:-1], None) for layer in spec)
+			return packed_forward((self._merged_weights, dense_spec), inputs)
+		if self._packed_weights is not None and self._vmap_preflight == "dense":
+			return packed_forward((self._packed_weights, spec), inputs)
+		return vectorized_forward(
+			self.modules_list, inputs, spec, detached=detached, frozen=self._packed_weights,
+		)
+
 	def _forward_eager(self, *args, **kwargs):
 		if self._backend == "vmap" and len(args) == 1 and not kwargs:
 			spec = self._vmap_spec()
 			if spec is not None:
-				return vectorized_forward(self.modules_list, args[0], spec)
+				return self._vmap_forward(args[0], spec, detached=False)
 		return torch.stack([m(*args, **kwargs) for m in self.modules_list], dim=0)
 
 	def forward_heads_eager(self, inputs):
@@ -256,7 +275,7 @@ class Ensemble(nn.Module):
 		if self._backend == "vmap" and len(args) == 1 and not kwargs:
 			spec = self._vmap_spec()
 			if spec is not None:
-				return vectorized_forward(self.modules_list, args[0], spec, detached=True)
+				return self._vmap_forward(args[0], spec, detached=True)
 		compiling = (
 			hasattr(torch, "compiler")
 			and hasattr(torch.compiler, "is_compiling")

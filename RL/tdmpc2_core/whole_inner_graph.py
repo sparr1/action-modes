@@ -14,6 +14,8 @@ import time
 
 import torch
 
+from .common.lora import LORA_EXECUTION_MODES
+
 
 class _GraphRNG:
     """Use the default CUDA generator only inside the runner's isolated fork."""
@@ -48,7 +50,9 @@ def validate_graph_workload(engine, *, frozen_mean_evaluation=False):
     # The historical LoRA graph is evaluation-only. The accelerated modes
     # explicitly preflight both the adapter and dense EMA before capture and
     # have distinct training identities, including the LoRA recipe.
-    accelerated = getattr(cfg, "inner_critic_execution", "standard") in ("batched", "packed", "selective")
+    accelerated = getattr(cfg, "inner_critic_execution", "standard") in (
+        "batched", "packed", "selective", *LORA_EXECUTION_MODES,
+    )
     if ((frozen_mean_evaluation or accelerated)
             and getattr(cfg, "inner_critic_adaptation", "clone") == "lora_rl"):
         expected.update(inner_critic_adaptation="lora_rl", critic_ensemble_backend="vmap",

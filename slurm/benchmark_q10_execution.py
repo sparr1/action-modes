@@ -1,8 +1,10 @@
 """Benchmark one frozen Humanoid Walk Q10 graph in a fresh process.
 
-Run standard and batched first. For packed and selective pass --reference with
-the corresponding batched JSON of the same rank and execution mode. Keep
-its .grad.npy and .rollout.npy files. A rank of zero uses dense critics.
+For a LoRA speed comparison, run packed first. Pass its JSON as --reference
+to lora_ema, lora_cached and lora_merged with the same rank and action mode.
+For a comparison against batched, pass the batched JSON as --reference to
+packed or selective. Keep each reference's .grad.npy and .rollout.npy files.
+A rank of zero uses dense critics.
 Reuse the same private per-allocation Inductor/Triton cache across arms to
 pair compiled kernels for common inputs. Do not compare cold-start times.
 Both mean and sampled actions use a frozen checkpoint and no outer updates.
@@ -21,12 +23,12 @@ sys.path.insert(0, str(ROOT))
 import numpy as np
 import torch
 
-from RL.tdmpc2_core.common.lora import LoRARLLinear
+from RL.tdmpc2_core.common.lora import LORA_EXECUTION_MODES, LoRARLLinear
 from RL.tdmpc2_core.whole_inner_graph import WholeInnerGraph, validate_training_graph
 from slurm import benchmark_q10_lora as base
 from slurm.humanoid_walk_ablation import Q10_CRITIC_PROFILE
 
-ARMS = ("standard", "batched", "packed", "selective")
+ARMS = ("standard", "batched", "packed", "selective", *LORA_EXECUTION_MODES)
 TRAINABLE = {0: 5_899_250, 16: 879_890, 96: 2_535_090}
 RECIPE = dict(
     **Q10_CRITIC_PROFILE, compile=True, compile_strict=True, wandb=False, wandb_mode="disabled",
@@ -63,6 +65,8 @@ def graph_class(execution, rank, arm):
 
 
 def check_config(cfg, arm, rank=0):
+    if arm in LORA_EXECUTION_MODES and not rank:
+        raise RuntimeError(f"{arm} requires a nonzero LoRA rank.")
     expected = dict(RECIPE, inner_critic_execution=arm)
     if rank:
         expected.update(inner_critic_adaptation="lora_rl", inner_critic_lora_rank=rank,
@@ -140,9 +144,18 @@ def execution_flags(worker, arm, rank=0):
     if flags != dict(prior=dense, online="lora" if rank else dense, target=dense):
         raise RuntimeError(f"Incorrect vmap preflight for rank {rank}: {flags}.")
     packed = worker._packed_prior is not None
-    if packed != (arm in ("packed", "selective")):
+    if packed != (arm in ("packed", "selective", *LORA_EXECUTION_MODES)):
         raise RuntimeError("Incorrect packed prior state.")
-    return dict(inner_critic_execution=worker._critic_execution, vmap_preflight=flags, packed_prior=packed)
+    reuse = dict(
+        packed_target=pool.critic_target._packed_weights is not None,
+        cached_base=pool.critic._packed_weights is not None,
+        merged_actor=pool.critic._merged_weights is not None,
+    )
+    if reuse != dict(packed_target=arm in LORA_EXECUTION_MODES, cached_base=arm in ("lora_cached", "lora_merged"),
+                     merged_actor=arm == "lora_merged"):
+        raise RuntimeError(f"Incorrect LoRA weight reuse for {arm}: {reuse}.")
+    return dict(inner_critic_execution=worker._critic_execution, vmap_preflight=flags,
+                packed_prior=packed, weight_reuse=reuse)
 
 
 @torch.no_grad()
@@ -265,9 +278,10 @@ def compare(result, gradients, reference, rollout):
     """Compare all 256 first-step targets, all critic gradients and 8 final actions."""
     saved = json.loads(reference.read_text())
     # Legacy records without a rank were dense only.
-    if (saved.get("arm") != "batched" or result.get("rank", 0) != saved.get("rank", 0)
+    baseline_arm = "packed" if result["arm"] in LORA_EXECUTION_MODES else "batched"
+    if (saved.get("arm") != baseline_arm or result.get("rank", 0) != saved.get("rank", 0)
             or any(result[k] != saved[k] for k in IDENTITY)):
-        raise ValueError("Expected matched batched reference with identical rank, execution and roots.")
+        raise ValueError(f"Expected matched {baseline_arm} reference with identical rank, execution and roots.")
     checks, expected = result["checks"], saved["checks"]
     mismatches = [key for key in ("rng_digest", "rng_bytes", "noise_digest",
                   "rollout_noise_digest", "initial_rollout_digest") if checks[key] != expected[key]]
@@ -296,11 +310,11 @@ def compare(result, gradients, reference, rollout):
                 name: float(delta[:, cols].max()) for name, cols in (
                     ("z", slice(512)), ("action", slice(512, 533)), ("reward", slice(533, 534)),
                     ("next_z", slice(534, 1046)), ("flags", slice(1046, None)))}, flush=True)
-    print("Batched reference deltas", json.dumps(deltas), flush=True)
+    print(f"{baseline_arm.capitalize()} reference deltas", json.dumps(deltas), flush=True)
     if mismatches:
         raise RuntimeError(f"RNG or initial rollout mismatch: {mismatches}.")
     if not all(row["passed"] for row in deltas.values()):
-        raise RuntimeError("Diverged from the batched reference.")
+        raise RuntimeError(f"Diverged from the {baseline_arm} reference.")
     return deltas
 
 
@@ -368,7 +382,7 @@ def run(args):
         if base._outer_state_digest(model) != before or worker._compile_fallback_metrics()["inner_compile_fallback"]:
             raise RuntimeError("Outer state changed or compiler fallback.")
         result.update(outer_state_unchanged=True, compile_fallback=False, reset_checked=True)
-        if args.arm == "batched":
+        if args.arm in ("batched", "packed"):
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with Path(str(args.output) + ".grad.npy").open("xb") as handle:
                 np.save(handle, grads, allow_pickle=False)
@@ -390,8 +404,11 @@ def parse_args(argv=None):
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--repeats", type=int, choices=range(3, 21), default=5)
     args = parser.parse_args(argv)
-    if (args.arm in ("packed", "selective")) != bool(args.reference):
-        parser.error("Provide --reference to the batched JSON only for packed or selective.")
+    if args.arm in LORA_EXECUTION_MODES:
+        if not args.rank or not args.reference:
+            parser.error("LoRA stages require a positive --rank and --reference to the matching packed JSON.")
+    elif args.arm != "packed" and (args.arm == "selective") != bool(args.reference):
+        parser.error("Provide --reference to the batched JSON for selective or optionally for packed.")
     return args
 
 

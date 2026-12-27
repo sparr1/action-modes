@@ -110,9 +110,10 @@ def grouped_vmap_spec(ensembles, normed_linear_type):
     return ensemble_vmap_spec(modules, normed_linear_type)
 
 
-def stack_parameters(modules, *, detached=False):
+def stack_parameters(modules, *, detached=False, frozen=None):
     """Stack original parameters for one forward/loss graph, never across steps.
 
+    The optional frozen mapping contains only immutable LoRA base kernels.
     Eager geometry may reuse these tensors across several independent forwards
     in the same loss. All gradients still reach the optimizer-owned leaves.
     """
@@ -120,7 +121,7 @@ def stack_parameters(modules, *, detached=False):
     # stack_module_state would create unrelated leaf Parameters. Stack these
     # existing tensors instead so gradients reach every original optimizer slot.
     return {
-        name: torch.stack([
+        name: frozen[name] if frozen is not None and name in frozen else torch.stack([
             mapping[name].detach() if detached else mapping[name]
             for mapping in parameter_maps
         ], dim=0)
@@ -144,22 +145,13 @@ def packed_forward(packed, inputs):
     return _tensor_mlp_vmap(parameters, inputs, spec, False)
 
 
-def vectorized_forward(modules, inputs, specifications, *, head_inputs=False, detached=False):
+def vectorized_forward(modules, inputs, specifications, *, head_inputs=False, detached=False, frozen=None):
     """Execute supported heads with shared inputs or independent leading heads.
 
     Dropout uses independent masks across heads. It has the same distribution
     as the module loop, but a different RNG order and floating-point reductions.
     """
-    parameter_maps = tuple(dict(head.named_parameters(remove_duplicate=False)) for head in modules)
-    # stack_module_state would create unrelated leaf Parameters. Stack these
-    # existing tensors instead so gradients reach every original optimizer slot.
-    parameters = {
-        name: torch.stack([
-            mapping[name].detach() if detached else mapping[name]
-            for mapping in parameter_maps
-        ], dim=0)
-        for name in parameter_maps[0]
-    }
+    parameters = stack_parameters(modules, detached=detached, frozen=frozen)
     return _tensor_mlp_vmap(parameters, inputs, specifications, head_inputs)
 
 

@@ -42,7 +42,10 @@ from .inner_retrace import RetraceInnerMixin
 from .common.horizon_conditioning import reset_horizon_module, widen_horizon_module
 from .common.scale import percentile_range
 from .common.lora import (
+    LORA_EXECUTION_MODES,
     dense_lora_rl_critic,
+    prepare_lora_packs_,
+    update_packed_lora_target_,
     lora_rl_parameter_groups,
     make_lora_rl_critic,
     reset_lora_rl_adapters_,
@@ -1975,7 +1978,9 @@ class InnerImprovementEngine(RetraceInnerMixin):
         if target is not None:
             mode = str(getattr(self.cfg, f"inner_{component}_adaptation"))
             if mode == "lora_rl":
-                update_lora_rl_target_(module, target, tau=1.0)
+                # Packed targets reset directly from this decision's prior below.
+                if self._critic_execution not in LORA_EXECUTION_MODES:
+                    update_lora_rl_target_(module, target, tau=1.0)
             else:
                 target_base = (
                     self._critic_outer_target
@@ -2290,11 +2295,15 @@ class InnerImprovementEngine(RetraceInnerMixin):
               and cfg.critic_ensemble_backend == "vmap"):
             # Legacy frozen evaluation batches only the online LoRA critic.
             state.critic.enable_lora_vmap()
-        if self._critic_execution in ("packed", "selective"):
+        if self._critic_execution in ("packed", "selective", *LORA_EXECUTION_MODES):
             # Inside the captured solve: every replay reads the *current*
             # outer weights. Only the pack is shared across updates; prior
             # actions and predictions must be sampled anew for each batch.
             self._packed_prior = pack_frozen_ensemble(self._critic_base)
+            if self._critic_execution in LORA_EXECUTION_MODES:
+                prepare_lora_packs_(
+                    state.critic, state.critic_target, self._packed_prior, self._critic_execution,
+                )
         if (
             state.critic_target is not None
             and bool(getattr(cfg, "compile", False))
@@ -3863,6 +3872,9 @@ class InnerImprovementEngine(RetraceInnerMixin):
             state.critic_params, float(cfg.inner_critic_grad_clip_norm)
         )
         state.critic_optim.step()
+        if self._critic_execution == "lora_merged":
+            # Paired slots may query the online Q before their target update.
+            state.critic._merged_weights = None
         state.critic_steps += 1
         state.critic_lifetime_steps += 1
 
@@ -5352,12 +5364,15 @@ class InnerImprovementEngine(RetraceInnerMixin):
             == 0
             and cfg.inner_bootstrap_source == "inner_target"
         ):
-            update = (
-                update_lora_rl_target_
-                if cfg.inner_critic_adaptation == "lora_rl"
-                else polyak_update
-            )
-            update(state.critic, state.critic_target, cfg.inner_critic_target_tau)
+            if self._critic_execution in LORA_EXECUTION_MODES:
+                update_packed_lora_target_(
+                    state.critic, state.critic_target, self._packed_prior,
+                    cfg.inner_critic_target_tau, merge=self._critic_execution == "lora_merged",
+                )
+            elif cfg.inner_critic_adaptation == "lora_rl":
+                update_lora_rl_target_(state.critic, state.critic_target, cfg.inner_critic_target_tau)
+            else:
+                polyak_update(state.critic, state.critic_target, cfg.inner_critic_target_tau)
             state.target_steps += 1
             state.critic_target_steps += 1
         if (
