@@ -832,10 +832,12 @@ def evaluate_preset(
                 for root in root_bank["roots"]:
                     if tuple(root["shape"]) != tuple(env.observation_space.shape):
                         raise ValueError("Bank observation shape does not match checkpoint environment.")
+            from RL.tdmpc2_core.common.lora import LORA_EXECUTION_MODES
+
             # Accelerated graphs warm up and compile their own worker before
             # capture. Preserve the legacy unscored prediction everywhere else.
             execution = resolved_config.get("inner_critic_execution", params.get("inner_critic_execution"))
-            if not (graph_evaluation and execution in ("batched", "packed", "selective")):
+            if not (graph_evaluation and execution in ("batched", "packed", "selective", *LORA_EXECUTION_MODES)):
                 if sampling is not None:
                     warm_observation = first_observation
                 elif root_bank is not None:

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import evaluate_ambi_checkpoint as evaluator
+from RL.tdmpc2_core.common.lora import LORA_EXECUTION_MODES
 from RL.tdmpc2_core.frozen_graph import PROTOCOL
 from tests.test_consecutive_checkpoint_evaluation import fake_runtime
 from utils.ambi_benchmark import solver_seed
@@ -32,7 +33,7 @@ def evaluate(runtime, monkeypatch, execution, *, graph=True, consecutive=True, b
     return runtime.models[-1], runtime.envs[-1], result, run
 
 
-@pytest.mark.parametrize("execution", [None, "standard", "batched", "packed", "selective"])
+@pytest.mark.parametrize("execution", [None, "standard", "batched", "packed", "selective", *LORA_EXECUTION_MODES])
 @pytest.mark.parametrize("graph", [False, True])
 def test_only_accelerated_graph_skips_native_warmup(fake_runtime, monkeypatch, execution, graph):
     model, env, result, run = evaluate(fake_runtime, monkeypatch, execution, graph=graph)
@@ -58,7 +59,7 @@ def test_only_accelerated_graph_skips_native_warmup(fake_runtime, monkeypatch, e
     assert [episode["control_seconds"] for episode in run["episodes"]] == [2, 2, 2]
 
 
-@pytest.mark.parametrize("execution", ["standard", "batched", "packed", "selective"])
+@pytest.mark.parametrize("execution", ["standard", "batched", "packed", "selective", *LORA_EXECUTION_MODES])
 def test_independent_episodes_keep_their_own_streams(fake_runtime, monkeypatch, execution):
     model, env, result, _ = evaluate(fake_runtime, monkeypatch, execution, consecutive=False)
     seeds = [101, 102, 103]
