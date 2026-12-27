@@ -150,6 +150,25 @@ def test_compare_all_components(tmp_path):
     assert all(row["passed"] for row in deltas.values())
 
 
+def test_matmul_precision_matches_reference_and_legacy_default(tmp_path):
+    cmd = command("packed")
+    assert bench.parse_args(cmd).matmul_precision == "high"
+    assert bench.parse_args(cmd + ["--matmul-precision", "highest"]).matmul_precision == "highest"
+    with pytest.raises(SystemExit):
+        bench.parse_args(cmd + ["--matmul-precision", "medium"])
+    result, gradients, path, rollout = comparison_pair(tmp_path)
+    result["matmul_precision"] = "high"
+    bench.compare(result, gradients, path, rollout)
+    result["matmul_precision"] = "highest"
+    with pytest.raises(ValueError, match="matmul precision"):
+        bench.compare(result, gradients, path, rollout)
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), matmul_precision="highest")))
+    bench.compare(result, gradients, path, rollout)
+    result["matmul_precision"] = "high"
+    with pytest.raises(ValueError, match="matmul precision"):
+        bench.compare(result, gradients, path, rollout)
+
+
 def test_rank_must_match_reference_including_legacy_dense(tmp_path):
     result, gradients, path, rollout = comparison_pair(tmp_path)
     result["rank"] = 16

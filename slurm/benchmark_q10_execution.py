@@ -8,6 +8,7 @@ A rank of zero uses dense critics.
 Reuse the same private per-allocation Inductor/Triton cache across arms to
 pair compiled kernels for common inputs. Do not compare cold-start times.
 Both mean and sampled actions use a frozen checkpoint and no outer updates.
+For a full FP32 diagnostic, use --matmul-precision highest on both arms.
 """
 import argparse
 from contextlib import ExitStack
@@ -296,6 +297,9 @@ def compare(result, gradients, reference, rollout):
     saved = json.loads(reference.read_text())
     # Legacy records without a rank were dense only.
     baseline_arm = "packed" if result["arm"] in LORA_EXECUTION_MODES else "batched"
+    # Earlier versions of this benchmark always selected "high".
+    if result.get("matmul_precision", "high") != saved.get("matmul_precision", "high"):
+        raise ValueError("Reference and candidate must use the same matmul precision.")
     if (saved.get("arm") != baseline_arm or result.get("rank", 0) != saved.get("rank", 0)
             or any(result[k] != saved[k] for k in IDENTITY)):
         raise ValueError(f"Expected matched {baseline_arm} reference with identical rank, execution and roots.")
@@ -342,7 +346,7 @@ def run(args):
         raise FileExistsError(args.output)
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
-    torch.set_float32_matmul_precision("high")
+    torch.set_float32_matmul_precision(args.matmul_precision)
     torch.manual_seed(55)
     matrix = base.WALK_Q10_GRID_MATRIX
     context = base.validate_dmc_posttanh_checkpoint(
@@ -360,6 +364,8 @@ def run(args):
         if hasattr(model, "close"):
             stack.callback(model.close)
         check_config(model.cfg, args.arm, args.rank)
+        if torch.get_float32_matmul_precision() != args.matmul_precision:
+            raise RuntimeError("Matmul precision changed during model initialization.")
         before = base._outer_state_digest(model)
         worker = base.InnerImprovementEngine(model.agent)
         worker._whole_graph_worker = True
@@ -382,6 +388,7 @@ def run(args):
             checkpoint_sha256=args.checkpoint_sha256, metadata_sha256=args.metadata_sha256,
             matrix_sha256=base._file_digest(matrix), root_digest=digest(torch.stack(roots)),
             job=os.environ.get("SLURM_JOB_ID"), compile=True, workload=WORK,
+            matmul_precision=args.matmul_precision,
             warmup_seconds=runner.warmup_seconds, capture_seconds=runner.capture_seconds,
             trainable_critic_parameters=worker._action_pool.critic_trainable_count,
             timed_solves=args.repeats * len(roots), checks=checks, **execution_flags(worker, args.arm, args.rank),
@@ -396,6 +403,8 @@ def run(args):
         print("Whole solve ms", result["solve"]["median_ms"], flush=True)
         result["adapter_count"] = check_adapters(worker, args.rank)
         result.update(base.critic_timings(worker))
+        if torch.get_float32_matmul_precision() != args.matmul_precision:
+            raise RuntimeError("Matmul precision changed during the benchmark.")
         if base._outer_state_digest(model) != before or worker._compile_fallback_metrics()["inner_compile_fallback"]:
             raise RuntimeError("Outer state changed or compiler fallback.")
         result.update(outer_state_unchanged=True, compile_fallback=False, reset_checked=True)
@@ -414,6 +423,8 @@ def parse_args(argv=None):
     parser.add_argument("--rank", type=int, choices=tuple(TRAINABLE), default=0,
                         help="LoRA rank for input and hidden critic layers, or 0 for dense.")
     parser.add_argument("--execution", choices=("mean", "sample"), default="mean")
+    parser.add_argument("--matmul-precision", choices=("high", "highest"), default="high",
+                        help="Torch float32 matmul precision. Use highest for a full FP32 diagnostic.")
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--checkpoint-sha256", required=True)

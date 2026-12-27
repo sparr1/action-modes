@@ -179,6 +179,12 @@ forward and the gradient of the sum of its logits with respect to the
 joint input. It excludes Q decoding, the actor and optimizer. The full
 critic update includes the separately timed target EMA.
 
+The benchmark defaults to `--matmul-precision high`, which permits TF32.
+For a separate FP32 diagnostic, use `--matmul-precision highest` on both
+the packed reference and the candidate. Keep those measurements separate.
+The benchmark rejects cross-precision comparisons and treats older records
+as `high`.
+
 ### Q10 LoRA latency benchmark
 
 Run `WANDB_MODE=disabled python slurm/benchmark_q10_lora.py --help` in the
