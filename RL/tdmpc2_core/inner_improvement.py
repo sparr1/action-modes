@@ -2299,7 +2299,12 @@ class InnerImprovementEngine(RetraceInnerMixin):
             # Inside the captured solve: every replay reads the *current*
             # outer weights. Only the pack is shared across updates; prior
             # actions and predictions must be sampled anew for each batch.
-            self._packed_prior = pack_frozen_ensemble(self._critic_base)
+            # Sharing prior tensors with the online module lets Torch 2.3
+            # capture them as static attributes. Refill the same tensors on
+            # every decision, including during whole-graph capture.
+            reuse = (self._packed_prior[0] if self._packed_prior is not None
+                     and self._critic_execution in ("lora_cached", "lora_merged") else None)
+            self._packed_prior = pack_frozen_ensemble(self._critic_base, out=reuse)
             if self._critic_execution in LORA_EXECUTION_MODES:
                 prepare_lora_packs_(
                     state.critic, state.critic_target, self._packed_prior, self._critic_execution,

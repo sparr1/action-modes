@@ -254,3 +254,19 @@ def test_microbench_uses_live_worker_after_full_replay(monkeypatch, arm):
     assert result["actor_q_input_grad"].count_nonzero()
     assert worker.state.critic_target_steps == 2
     assert flags == bench.execution_flags(worker, arm, 4)
+
+
+@pytest.mark.parametrize("key", ["base", "merged"])
+def test_adapter_probe_rejects_stale_cached_weights(key):
+    from tests.test_lora_critic_execution import _worker
+
+    worker = _worker("lora_merged")
+    worker.act(torch.ones(1, worker.cfg.latent_dim), eval_mode=True, collect_diagnostics=False)
+    assert bench.check_adapters(worker, 4) == 20
+    q = worker._action_pool.critic
+    if key == "base":
+        q._packed_weights["0.base.weight"].neg_()
+    else:
+        q._merged_weights["1.weight"].neg_()
+    with pytest.raises(RuntimeError, match="stale"):
+        bench.check_adapters(worker, 4)

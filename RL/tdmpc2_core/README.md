@@ -111,7 +111,11 @@ They support both adapter placements. A hidden-only adapter leaves the
 input layer fully trainable. All three average the effective weights
 `W0 + scale * B @ A` and the other dense parameters. The actor uses the
 online weights before averaging. Each solve reads fresh prior matrices
-and resets the target. Dense projections can round differently than
+and resets the target. Cached tensors retain their storage across
+decisions. Torch 2.3 can trace tensors on a module as constants, so the
+solver writes new weights into those tensors in place. Check a second
+decision with changed prior kernels as well as the first action when
+testing compiled execution. Dense projections can round differently than
 separate low-rank projections, particularly at reduced matmul precision.
 
 For `inner_critic_adaptation="lora_rl"`, each accelerated mode checks the

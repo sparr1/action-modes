@@ -110,7 +110,7 @@ def grouped_vmap_spec(ensembles, normed_linear_type):
     return ensemble_vmap_spec(modules, normed_linear_type)
 
 
-def stack_parameters(modules, *, detached=False, frozen=None):
+def stack_parameters(modules, *, detached=False, frozen=None, out=None):
     """Stack original parameters for one forward/loss graph, never across steps.
 
     The optional frozen mapping contains only immutable LoRA base kernels.
@@ -118,6 +118,17 @@ def stack_parameters(modules, *, detached=False, frozen=None):
     in the same loss. All gradients still reach the optimizer-owned leaves.
     """
     parameter_maps = tuple(dict(head.named_parameters(remove_duplicate=False)) for head in modules)
+    if out is not None:
+        if not detached:
+            raise ValueError("Reusable stacks must have detached parameters.")
+        # These tensors can be captured as module attributes by Dynamo 2.3.
+        # Refresh their contents without changing the traced storage.
+        return {
+            name: frozen[name] if frozen is not None and name in frozen else torch.stack(
+                [mapping[name].detach() for mapping in parameter_maps], out=out.get(name),
+            )
+            for name in parameter_maps[0]
+        }
     # stack_module_state would create unrelated leaf Parameters. Stack these
     # existing tensors instead so gradients reach every original optimizer slot.
     return {
@@ -129,7 +140,7 @@ def stack_parameters(modules, *, detached=False, frozen=None):
     }
 
 
-def pack_frozen_ensemble(ensemble):
+def pack_frozen_ensemble(ensemble, *, out=None):
     """Snapshot the outer Q for a single solve. Never cache mutable inner Qs."""
     from .layers import NormedLinear
 
@@ -137,7 +148,7 @@ def pack_frozen_ensemble(ensemble):
     if (spec is None or ensemble._vmap_preflight != "dense"
             or any(m.training for m in ensemble.modules())):
         raise ValueError("Packed prior requires a checked dense ensemble in evaluation mode.")
-    return stack_parameters(ensemble.modules_list, detached=True), spec
+    return stack_parameters(ensemble.modules_list, detached=True, out=out), spec
 
 
 def packed_forward(packed, inputs):

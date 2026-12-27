@@ -75,9 +75,9 @@ def _check_pool(worker):
     assert all(torch.isfinite(p.grad).all() for p in pool.critic_params)
 
 
-def _decisions(mode, mean, *, placement="input_hidden", actor_steps=1, scale=1.):
+def _decisions(mode, mean, *, placement="input_hidden", actor_steps=1, scale=1., compiled=False):
     torch.default_generator.manual_seed(381)
-    worker = _worker(mode, placement=placement, actor_steps=actor_steps, scale=scale)
+    worker = _worker(mode, placement=placement, actor_steps=actor_steps, scale=scale, compiled=compiled)
     root = torch.randn(1, worker.cfg.latent_dim)
     initial = []
     prepare = worker._prepare_workspace
@@ -155,6 +155,23 @@ def test_lora_weight_reuse_matches_packed_after_prior_refresh(mode, mean, placem
     with torch.random.fork_rng(devices=[]):
         expected, factors, rng = _decisions("packed", mean, **settings)
         observed, actual_factors, actual_rng = _decisions(mode, mean, **settings)
+    assert torch.equal(actual_rng, rng)
+    assert_tree_close(actual_factors, factors)
+    assert_tree_close(observed, expected, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("mode", ["lora_cached", "lora_merged"])
+def test_strict_aot_refreshes_lora_weights_across_rounds_and_decisions(mode, strict_aot):
+    # A successful compile can still leave a module dictionary reading its
+    # first tensors. Keep each compiled worker alive across changed priors.
+    settings = dict(mean=True, actor_steps=4, scale=.7, compiled=True)
+    with torch.random.fork_rng(devices=[]):
+        expected, factors, rng = _decisions("packed", **settings)
+        torch._dynamo.reset()
+        strict_aot.clear()
+        observed, actual_factors, actual_rng = _decisions(mode, **settings)
+    assert ("_sac_critic_kernel", 3) in strict_aot
+    assert ("_scaled_sac_actor_kernel", 1) in strict_aot
     assert torch.equal(actual_rng, rng)
     assert_tree_close(actual_factors, factors)
     assert_tree_close(observed, expected, rtol=2e-5, atol=2e-6)

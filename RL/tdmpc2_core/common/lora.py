@@ -242,17 +242,33 @@ def update_packed_lora_target_(adapted, target, prior, tau, *, merge):
     # separately opt into the same reuse, with differentiable factor stacks.
     frozen = {f"{i}.base.weight": weights[f"{i}.weight"]
               for i, layer in enumerate(adapted[0]) if isinstance(layer, LoRARLLinear)}
-    params = stack_parameters(adapted.modules_list, detached=True, frozen=frozen)
+    # In compiled actor regions, Torch 2.3 can lift tensors inside module
+    # dictionaries as constants. Keep storage stable across optimizer
+    # steps, decisions and CUDA capture. Only the transient view expires.
+    storage = adapted._merge_storage if merge else None
+    params = stack_parameters(adapted.modules_list, detached=True, frozen=frozen, out=storage)
     effective = {
         key.replace(".base.", "."): value for key, value in params.items()
         if ".lora_" not in key and key not in frozen
     }
     for i, layer in enumerate(adapted[0]):
         if isinstance(layer, LoRARLLinear):
-            effective[f"{i}.weight"] = torch.baddbmm(
-                weights[f"{i}.weight"], params[f"{i}.lora_B"], params[f"{i}.lora_A"],
-                alpha=layer.scaling,
+            name = f"{i}.weight"
+            # Preserve the original product, scale, then add order.
+            kernel = torch.bmm(
+                params[f"{i}.lora_B"], params[f"{i}.lora_A"],
+                out=None if storage is None else storage[f"{i}.base.weight"],
             )
+            if layer.scaling != 1.:
+                kernel.mul_(layer.scaling)
+            effective[name] = kernel.add_(weights[name])
+    if merge and storage is None:
+        # Stack destinations use online names. The effective matrices are
+        # independent outputs and must never overwrite the frozen prior.
+        adapted._merge_storage = {
+            key: effective[key.replace(".base.", ".")] if key in frozen else value
+            for key, value in params.items()
+        }
     destination = target._packed_weights
     update = [effective[k] for k in destination]
     if tau == 1:

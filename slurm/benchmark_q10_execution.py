@@ -187,6 +187,19 @@ def check_adapters(worker, rank):
             raise RuntimeError(f"Inactive or nonfinite LoRA factors at {name}.")
         if target.requires_grad or not torch.isfinite(target).all() or torch.equal(target, prior):
             raise RuntimeError(f"Inactive or invalid dense LoRA target at {name}.")
+    # Recompute from the current optimizer-owned factors, independently
+    # of the storage used by the compiled online and actor forwards.
+    online = pool.critic
+    if online._packed_weights is not None:
+        for index in (0, 1):
+            base_weights = torch.stack([head[index].weight for head in worker._critic_base])
+            if not torch.equal(online._packed_weights[f"{index}.base.weight"], base_weights):
+                raise RuntimeError("Compiled LoRA forward has stale prior weights.")
+            if online._merged_weights is not None:
+                a = torch.stack([head[index].lora_A for head in online])
+                b = torch.stack([head[index].lora_B for head in online])
+                if not torch.equal(online._merged_weights[f"{index}.weight"], base_weights + torch.bmm(b, a)):
+                    raise RuntimeError("Compiled actor forward has stale LoRA weights.")
     return len(adapters)
 
 
@@ -247,20 +260,24 @@ def capture_checks(runner, roots, probe, arm, rank):
     # Change every online Q prior in place, exercise the *same* graph, then
     # restore the exact checkpoint before timing. Verify both refresh and reset.
     biases = [head[-1].bias for head in worker._critic_base]
-    saved = [b.detach().clone() for b in biases]
+    kernels = [head[i].weight for head in worker._critic_base for i in (0, 1)]
+    saved = [p.detach().clone() for p in biases + kernels]
     try:
         with torch.no_grad():
+            for kernel in kernels:
+                kernel.neg_()
             for bias in biases:
                 bias.add_(torch.linspace(-0.5, 0.5, bias.numel(), device=bias.device))
         runner.reset_rng()
         runner(roots[0])
+        check_adapters(worker, rank)
         changed = probe["target"].flatten().cpu()
         if not torch.isfinite(changed).all() or torch.equal(targets, changed):
             raise RuntimeError("Changed online prior had no effect on the first-step targets.")
     finally:
         with torch.no_grad():
-            for bias, value in zip(biases, saved):
-                bias.copy_(value)
+            for parameter, value in zip(biases + kernels, saved):
+                parameter.copy_(value)
     runner.reset_rng()
     restored, metrics, _ = runner(roots[0])
     work_check(worker, metrics, arm, rank)

@@ -46,6 +46,7 @@ class Ensemble(nn.Module):
 	# has a full pack, an online LoRA critic only packs frozen base kernels.
 	_packed_weights = None
 	_merged_weights = None
+	_merge_storage = None
 
 	def __init__(self, modules, *, backend="loop", **kwargs):
 		super().__init__()
@@ -73,6 +74,7 @@ class Ensemble(nn.Module):
 		state.pop("_vmap_preflight", None)
 		state.pop("_packed_weights", None)
 		state.pop("_merged_weights", None)
+		state.pop("_merge_storage", None)
 		return state
 
 	def __setstate__(self, state):
@@ -107,7 +109,7 @@ class Ensemble(nn.Module):
 
 	def _apply(self, fn, recurse=True):
 		result = super()._apply(fn, recurse=recurse)
-		self._packed_weights = self._merged_weights = None
+		self._packed_weights = self._merged_weights = self._merge_storage = None
 		# Module._apply may replace Parameter objects or their backing storage.
 		# Recreate cached detached aliases before the next actor-gradient pass.
 		for module in self.modules_list:
