@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Six one-axis tests against the existing Q10 C8 reference on Humanoid Walk at 300k and Humanoid Run at 1M decisions.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 8,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120,
+    "inner_critic_batch_size": 256,
+    "inner_critic_shuffled_passes": false,
+    "inner_critic_lr": 0.0003,
+    "inner_tau": null,
+    "inner_critic_target_tau": 0.01,
+    "inner_actor_target_tau": 0.01
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/shuffle",
+      "ablation/b384",
+      "ablation/b512",
+      "ablation/n64",
+      "ablation/lr6",
+      "ablation/tau199"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "c8",
+      "variants": {
+        "c8": {"description": "Existing J8/H3/C8/A4 reference excluded from the worker settings."},
+        "shuffle": {"alg_params": {"inner_critic_shuffled_passes": true}},
+        "b384": {"alg_params": {"inner_critic_batch_size": 384}},
+        "b512": {"alg_params": {"inner_critic_batch_size": 512}},
+        "n64": {"alg_params": {"inner_rollouts_per_round": 64}},
+        "lr6": {"alg_params": {"inner_critic_lr": 0.0006}},
+        "tau199": {"alg_params": {"inner_critic_target_tau": 0.0199}}
+      }
+    }
+  }
+}

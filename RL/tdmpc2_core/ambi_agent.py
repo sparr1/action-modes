@@ -1020,6 +1020,8 @@ class AMBITDMPC2Agent(torch.nn.Module):
             )
         for key, default in (
             ("inner_critic_loss_coef", 1.0),
+            ("inner_critic_batch_size", None),
+            ("inner_critic_shuffled_passes", False),
             ("inner_actor_loss_scale_update", "per_action"),
             ("inner_actor_loss_scale_scope", "action"),
             ("inner_critic_target_initialization", "online"),

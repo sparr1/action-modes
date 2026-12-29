@@ -70,6 +70,22 @@ _INNER_LOG_ALPHA_FLOOR = math.log(_INNER_ALPHA_FLOOR)
 _PARAMETER_NOISE_FUNCTIONAL_CHUNK_SIZE = 8
 
 
+def _shuffled_pass_indices(size, slots, batch_size, *, device, generator):
+    """Shuffle cumulative replay once per pass, restarting at each round.
+
+    Pass boundaries may fall inside a batch. Build all indices on device
+    before the first update, with no data-dependent shapes or host reads.
+    """
+    if size <= 0:
+        raise ValueError("Cannot shuffle an empty latent replay buffer.")
+    draws = slots * batch_size
+    indices = torch.cat([
+        torch.randperm(size, device=device, generator=generator)
+        for _ in range((draws + size - 1) // size)
+    ])
+    return indices[:draws].view(slots, batch_size)
+
+
 @torch.no_grad()
 def polyak_update(source, target, tau):
     tau = float(tau)
@@ -3445,6 +3461,7 @@ class InnerImprovementEngine(RetraceInnerMixin):
 
     def _sample_batch(self, indices=None):
         replacement = self.cfg.inner_replay_sampling == "with_replacement"
+        batch_size = self.cfg.inner_batch_size if indices is None else indices.numel()
         kwargs = {
             "replacement": replacement,
             "generator": self.rng.generator("replay"),
@@ -3453,13 +3470,13 @@ class InnerImprovementEngine(RetraceInnerMixin):
             kwargs["indices"] = indices
         try:
             batch = self.state.replay.sample(
-                self.cfg.inner_batch_size,
+                batch_size,
                 include_ids=self._collect_diagnostics,
                 **kwargs,
             )
         except TypeError:
             # Backward-compatible bridge for custom replay implementations.
-            batch = self.state.replay.sample(self.cfg.inner_batch_size, **kwargs)
+            batch = self.state.replay.sample(batch_size, **kwargs)
         self.state.replay_draws += int(batch["z"].shape[0])
         if self._collect_diagnostics and "sample_ids" in batch:
             self.state.sampled_ids.append(batch["sample_ids"].detach())
@@ -5368,8 +5385,16 @@ class InnerImprovementEngine(RetraceInnerMixin):
         replay_indices = None
         if slots:
             batch_size = int(self.cfg.inner_batch_size)
+            critic_phase = critic_count > 0 and not (actor_count or temperature_count)
+            if critic_phase and getattr(self.cfg, "inner_critic_batch_size", None) is not None:
+                batch_size = int(self.cfg.inner_critic_batch_size)
             replay_generator = self.rng.generator("replay")
-            if self.cfg.inner_replay_sampling == "with_replacement":
+            if critic_phase and getattr(self.cfg, "inner_critic_shuffled_passes", False):
+                replay_indices = _shuffled_pass_indices(
+                    self.state.replay.size, slots, batch_size,
+                    device=self.device, generator=replay_generator,
+                )
+            elif self.cfg.inner_replay_sampling == "with_replacement":
                 replay_indices = torch.randint(
                     self.state.replay.size,
                     (slots, batch_size),

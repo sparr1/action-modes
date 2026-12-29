@@ -400,3 +400,32 @@ actions. Environment and controller RNG streams both start at seed 55 and
 advance continuously across episodes. The J=0 setting executes the frozen
 prior mean. Active refinement uses strict compiled vmap CUDA graphs with
 TF32-high precision.
+
+### Eight-update critic ablations
+
+Use `slurm/humanoid_walk_ablation.py --dmc-q10-replay` with either
+`--task humanoid-walk --checkpoint-step 300000` or
+`--task humanoid-run --checkpoint-step 1000000`. Supply the training seed
+(55, 56 or 57), source run, checkpoint, and both hashes as above. Verify
+`--preflight`, then give each `--setting` its own output directory and
+the allocated CUDA device name via `--gpu-type`. Set `WANDB_MODE=disabled`.
+The [matrix](ambi_humanoid_q10_critic_replay.json) retains the ten-episode
+protocol and uses eight rounds with eight critic and four actor steps each.
+Compare with the existing C8, C12 and C16 results on the same checkpoints.
+
+| Setting | Single change from C8 |
+|---|---|
+| `shuffle` | Shuffle all available critic replay rows at the start of each round and after every complete pass. Consume the permutation across minibatches and discard the unfinished pass at round end. |
+| `b384`, `b512` | Draw 384 or 512 rows per critic update, matching the critic sample counts at C12 or C16. |
+| `n64` | Generate 64 trajectories per round, leaving 1,536 rows for both components in the last round. |
+| `lr6` | Raise the critic learning rate from 0.0003 to 0.0006. |
+| `tau199` | Change critic target interpolation from 0.01 to 0.0199, matching C16's per-round decay of the previous target. |
+
+`inner_critic_batch_size` defaults to the shared `inner_batch_size`.
+`inner_critic_shuffled_passes` defaults to false. These overrides apply
+to separate critic phases of canonical one-step SAC with round updates,
+action-local replay, no explorer or real replay mixture, and base sampling
+with replacement. The actor continues to draw 256 rows with replacement
+in all six settings. Controller random draws can diverge across variants.
+Check episode start hashes before pairing returns. Compare decision times
+on the same GPU model and exclude compilation and simulator time.

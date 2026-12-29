@@ -5,7 +5,7 @@ import pytest
 
 from slurm.humanoid_walk_ablation import (
     DMC_POSTTANH_TASKS, DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
-    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_Q10_GRID_MATRIX, WALK_ROLLOUT_SWEEP_MATRIX,
+    Q10_REPLAY_MATRIX, WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_Q10_GRID_MATRIX, WALK_ROLLOUT_SWEEP_MATRIX,
     expected_workload, main, validate_checkpoint, validate_dmc_posttanh_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
@@ -185,6 +185,66 @@ def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed, ste
             "inner_critic_optimizer_steps": j * c, "inner_actor_optimizer_steps": j * a,
             "inner_cuda_graph_used": 1, "inner_compile_fallback": 0,
         }
+
+
+@pytest.mark.parametrize("task,step", [("humanoid-walk", 300_000), ("humanoid-run", 1_000_000)])
+@pytest.mark.parametrize("seed", [55, 56, 57])
+def test_q10_replay_preserves_c8_protocol(checkpoint, capsys, task, step, seed):
+    from tests.test_ambi_root_local_sac import _build_cfg
+
+    weights, weight_hash, metadata_hash = q10_checkpoint(
+        checkpoint, task, seed, step=step, inner_actor_lr=0.0003, inner_critic_lr=0.0003,
+        inner_critic_target_tau=0.01, inner_critic_target_update_interval=1,
+        wandb=True, wandb_mode="online",
+    )
+    expected = {
+        "shuffle": {"inner_critic_shuffled_passes": True},
+        "b384": {"inner_critic_batch_size": 384},
+        "b512": {"inner_critic_batch_size": 512},
+        "n64": {"inner_rollouts_per_round": 64},
+        "lr6": {"inner_critic_lr": 0.0006},
+        "tau199": {"inner_critic_target_tau": 0.0199},
+    }
+    args = ["--dmc-q10-replay", "--task", task, "--checkpoint-step", str(step)]
+    main([*args, "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(expected)
+    main([
+        *args, "--preflight", "--training-seed", str(seed), "--source-run", f"entity/ambi/{task}-{seed}",
+        "--checkpoint", str(weights), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+    ])
+    assert json.loads(capsys.readouterr().out)["settings"] == list(expected)
+    context = validate_dmc_posttanh_checkpoint(
+        weights, weight_hash, metadata_hash, task=task, training_seed=seed, q10=True, step=step,
+    )
+    baseline = resolve_preset(MATRIX, "ablation/c8", checkpoint_context=context)
+    for setting, change in expected.items():
+        resolved = resolve_preset(Q10_REPLAY_MATRIX, f"ablation/{setting}", checkpoint_context=context)
+        assert {k: v for k, v in resolved["evaluation"].items() if k != "default_presets"} == baseline["evaluation"]
+        params = resolved["algorithm_config"]["alg_params"]
+        assert params == {
+            **baseline["algorithm_config"]["alg_params"], "inner_critic_batch_size": 256,
+            "inner_critic_shuffled_passes": False, "inner_actor_target_tau": 0.01, **change,
+        }
+        cfg = _build_cfg(**params)
+        assert cfg.inner_actor_lr == 0.0003 and cfg.inner_batch_size == 256
+        assert cfg.inner_critic_lr == params["inner_critic_lr"]
+        assert cfg.inner_tau == cfg.inner_critic_target_tau == params["inner_critic_target_tau"]
+        assert cfg.inner_critic_batch_size == params["inner_critic_batch_size"]
+        assert cfg.inner_critic_shuffled_passes is params["inner_critic_shuffled_passes"]
+        assert not cfg.wandb and cfg.wandb_mode == "disabled"
+        assert expected_workload(params) == {
+            "inner_rounds": 8, "inner_model_steps": 1536 if setting == "n64" else 3072,
+            "inner_critic_optimizer_steps": 64, "inner_actor_optimizer_steps": 32,
+            "inner_cuda_graph_used": 1, "inner_compile_fallback": 0,
+        }
+
+
+@pytest.mark.parametrize("task,step", [
+    ("humanoid-walk", 1_000_000), ("humanoid-run", 300_000), ("humanoid-stand", 1_000_000),
+])
+def test_q10_replay_rejects_other_checkpoints(task, step):
+    with pytest.raises(SystemExit, match="2"):
+        main(["--dmc-q10-replay", "--task", task, "--checkpoint-step", str(step), "--list-settings"])
 
 
 def test_walk_q10_grid_rejects_other_tasks_steps_and_sweeps():
@@ -473,6 +533,9 @@ def test_humanoid_walk_rollout_sweep_preserves_reference_and_retains_all_rollout
 @pytest.mark.parametrize("matrix_path,setting,q10", [
     *product([MATRIX], ["j0", "j12", "c0", "h1", "h5"], [False, True]),
     (WALK_Q10_GRID_MATRIX, "j4-c12-a2", True),
+    (Q10_REPLAY_MATRIX, "b512", True),
+    (Q10_REPLAY_MATRIX, "tau199", True),
+    (Q10_REPLAY_MATRIX, "shuffle", True),
 ])
 def test_validation_requires_requested_workload_and_complete_stream(matrix_path, setting, checkpoint, q10):
     if q10:
@@ -504,8 +567,26 @@ def test_validation_requires_requested_workload_and_complete_stream(matrix_path,
     def validate():
         validate_result(payload, resolved, checkpoint[1], sampling, 500, matrix_path=matrix_path)
 
+    if matrix_path == Q10_REPLAY_MATRIX:
+        config = payload["results"][0]["resolved_config"]
+        config.update(inner_tau=parameters["inner_critic_target_tau"], inner_critic_target_update_interval=1,
+                      inner_actor_lr=0.0003, inner_replay_scope="action")
+        for episode in episodes:
+            episode["model_metrics"].update(
+                inner_critic_target_updates=64, inner_replay_draws=40960 if setting == "b512" else 24576,
+            )
+        episodes[-1]["model_metrics"]["inner_replay_draws"] -= 256
+        with pytest.raises(ValueError, match="inner_replay_draws"):
+            validate()
+        episodes[-1]["model_metrics"]["inner_replay_draws"] += 256
+        for key, wrong in (("inner_critic_batch_size", 128), ("inner_critic_lr", 0.1),
+                           ("inner_critic_target_tau", 1.0), ("inner_critic_shuffled_passes", None)):
+            config[key] = wrong
+            with pytest.raises(ValueError, match=key):
+                validate()
+            config[key] = parameters[key]
     validate()
-    if matrix_path == WALK_Q10_GRID_MATRIX:
+    if matrix_path in (WALK_Q10_GRID_MATRIX, Q10_REPLAY_MATRIX):
         config = payload["results"][0]["resolved_config"]
         config["inner_batch_size"] = 128
         with pytest.raises(ValueError, match="inner_batch_size"):

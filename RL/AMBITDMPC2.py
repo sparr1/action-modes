@@ -216,6 +216,8 @@ _AMBI_DEFAULTS = {
     "inner_actor_updates_per_action": None,
     "inner_temperature_updates_per_action": None,
     "inner_batch_size": 128,
+    "inner_critic_batch_size": None,
+    "inner_critic_shuffled_passes": False,
     "inner_replay_capacity": None,
     "inner_replay_sampling": "with_replacement",
 
@@ -2735,6 +2737,32 @@ class AMBITDMPC2(TDMPC2Baseline):
                 )
 
         _resolve_random_explorer_config(cfg)
+        if cfg.inner_critic_batch_size is not None:
+            cfg.inner_critic_batch_size = _strict_positive_int(
+                cfg.inner_critic_batch_size, "inner_critic_batch_size"
+            )
+        cfg.inner_critic_shuffled_passes = _strict_bool(
+            cfg.inner_critic_shuffled_passes, "inner_critic_shuffled_passes"
+        )
+        if cfg.inner_critic_batch_size is not None or cfg.inner_critic_shuffled_passes:
+            # A joint optimizer slot shares a single batch. Only independent,
+            # critic-first phases can override replay without changing the actor.
+            requirements = {
+                "inner_operator": "sac",
+                "inner_schedule_mode": "canonical",
+                "inner_component_update_schedule": True,
+                "inner_update_timing": "round",
+                "inner_sac_return_estimator": "one_step",
+                "inner_explorer_mode": "none",
+                "inner_outer_replay_fraction": 0.0,
+                "inner_replay_scope": "action",
+                "inner_replay_sampling": "with_replacement",
+            }
+            for key, required in requirements.items():
+                if getattr(cfg, key) != required:
+                    raise ValueError(f"Critic-only replay requires {key}={required!r}.")
+            if cfg.inner_critic_updates_per_action <= 0:
+                raise ValueError("Critic-only replay requires active critic updates.")
 
         cfg.inner_mppi_eval_action = _normalize_choice(
             cfg.inner_mppi_eval_action, "inner_mppi_eval_action",
