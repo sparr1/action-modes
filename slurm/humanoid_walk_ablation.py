@@ -24,6 +24,7 @@ DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh
 WALK_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_factorial_grid.json"
 WALK_Q10_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_q10_1m_factorial_grid.json"
 Q10_REPLAY_MATRIX = ROOT / "configs/research/ambi_humanoid_q10_critic_replay.json"
+Q10_TAU_MATRIX = ROOT / "configs/research/ambi_humanoid_q10_critic_tau.json"
 WALK_ROLLOUT_SWEEP_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_rollout_sweep.json"
 WALK_GRID_CHECKPOINTS = {
     55: (
@@ -160,6 +161,7 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
     result, = payload["results"]
     parameters = resolved["algorithm_config"]["alg_params"]
     expects_graph = parameters["inner_operator"] == "sac"
+    critic_ablation = matrix_path in (Q10_REPLAY_MATRIX, Q10_TAU_MATRIX)
     if (payload["checkpoint_sha256"] != checkpoint_sha256
             or payload["matrix_sha256"] != _file_digest(matrix_path)
             or not payload["deterministic_execution"]
@@ -188,12 +190,12 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
                 or config["inner_replay_capacity"] != parameters["inner_replay_capacity"]
                 or config["inner_solve_interval"] != 1):
             raise ValueError("Expected one strict compiled vmap graph replay per decision with action-local replay.")
-        if matrix_path in (WALK_Q10_GRID_MATRIX, Q10_REPLAY_MATRIX):
+        if matrix_path == WALK_Q10_GRID_MATRIX or critic_ablation:
             for key in ("inner_rounds", "inner_rollout_horizon", "inner_rollouts_per_round", "inner_batch_size",
                         "inner_critic_updates_per_round", "inner_actor_updates_per_round", "inner_cuda_graph"):
                 if config.get(key) != parameters[key]:
                     raise ValueError(f"Q10 ablation mismatch for {key}.")
-        if matrix_path == Q10_REPLAY_MATRIX:
+        if critic_ablation:
             for key in ("inner_critic_batch_size", "inner_critic_shuffled_passes", "inner_critic_lr",
                         "inner_critic_target_tau", "inner_actor_target_tau", "inner_replay_sampling",
                         "wandb", "wandb_mode"):
@@ -206,7 +208,7 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
     elif result.get("graph_replays", 0) or config["inner_operator"] != "none":
         raise ValueError("J0 must execute only the frozen policy prior.")
     workload = expected_workload(parameters)
-    if matrix_path == Q10_REPLAY_MATRIX:
+    if critic_ablation:
         workload["inner_critic_target_updates"] = workload["inner_critic_optimizer_steps"]
         workload["inner_replay_draws"] = (
             workload["inner_critic_optimizer_steps"] * parameters["inner_critic_batch_size"]
@@ -238,6 +240,8 @@ def main(argv=None):
     factorial.add_argument("--dmc-q10-sweep", action="store_true", help="Select the 16 one-axis settings for a final DMC Q10 checkpoint.")
     factorial.add_argument("--dmc-q10-replay", action="store_true",
                            help="Select six Q10 C8 tests at 300k for Humanoid Walk or 1M for Humanoid Run.")
+    factorial.add_argument("--dmc-q10-tau", action="store_true",
+                           help="Vary critic target interpolation at C8 or C16 on the Q10 replay checkpoints.")
     factorial.add_argument("--dmc-q10-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid Q10 checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
@@ -252,7 +256,8 @@ def main(argv=None):
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
     dmc_horizon = args.dmc_posttanh_horizon or args.dmc_q10_horizon
-    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon or args.walk_q10_grid or args.dmc_q10_replay
+    critic_ablation = args.dmc_q10_replay or args.dmc_q10_tau
+    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon or args.walk_q10_grid or critic_ablation
     dmc_sweep = args.dmc_posttanh_sweep or dmc_q10 or dmc_horizon
     if args.walk_q10_grid and args.task != "humanoid-walk":
         parser.error("--walk-q10-grid requires --task humanoid-walk.")
@@ -265,10 +270,11 @@ def main(argv=None):
         parser.error("--source-run requires a DMC post-tanh sweep.")
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if args.dmc_q10_replay:
+    if critic_ablation:
         if args.checkpoint_step != Q10_REPLAY_STEPS.get(args.task):
-            parser.error("--dmc-q10-replay requires humanoid-walk at 300000 or humanoid-run at 1000000.")
-        matrix_path = Q10_REPLAY_MATRIX
+            flag = "--dmc-q10-tau" if args.dmc_q10_tau else "--dmc-q10-replay"
+            parser.error(f"{flag} requires humanoid-walk at 300000 or humanoid-run at 1000000.")
+        matrix_path = Q10_TAU_MATRIX if args.dmc_q10_tau else Q10_REPLAY_MATRIX
     elif args.walk_q10_grid:
         if args.checkpoint_step not in WALK_Q10_GRID_STEPS:
             parser.error("--walk-q10-grid requires the 300000 or 1000000 checkpoint.")
@@ -293,7 +299,7 @@ def main(argv=None):
     if dmc_horizon:
         reference = matrix["comparisons"]["ablation"]["reference"]
         settings = ["h1", reference, "h5"]
-    elif dog_factorial or walk_sweep or args.walk_q10_grid or args.dmc_q10_replay:
+    elif dog_factorial or walk_sweep or args.walk_q10_grid or critic_ablation:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])

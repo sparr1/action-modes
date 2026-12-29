@@ -384,7 +384,8 @@ All three modes default to a 1M-decision Q10 checkpoint for training seed 55, 56
 `--list-settings` to see the selector names and `--preflight` to verify inputs
 without CUDA.
 
-Only `--walk-q10-grid` also accepts `--checkpoint-step 300000`. Pass this
+Among these three modes, only `--walk-q10-grid` also accepts
+`--checkpoint-step 300000`. Pass this
 option to both preflight and evaluation, with the weights and sidecar from
 300,000 training decisions. The grid uses the same matrix and episode protocol
 at both steps. Keep separate output directories for each checkpoint, training
@@ -429,3 +430,26 @@ with replacement. The actor continues to draw 256 rows with replacement
 in all six settings. Controller random draws can diverge across variants.
 Check episode start hashes before pairing returns. Compare decision times
 on the same GPU model and exclude compilation and simulator time.
+
+### Critic target interpolation
+
+Use `--dmc-q10-tau` in place of `--dmc-q10-replay` with the same two
+task and checkpoint pairs, training seeds, hashes and episode protocol.
+The [target interpolation matrix](ambi_humanoid_q10_critic_tau.json)
+holds the critic and actor batch sizes at 256 and the learning rates
+at 0.0003. Both components sample with replacement. Each of the eight
+rounds generates 128 three-step trajectories and ends with four actor
+updates. Each critic step updates the target with weight τ on the new
+online critic and 1 − τ on the previous target.
+
+| Critic steps per round | New settings and τ | Reuse from the same checkpoint |
+|---|---|---|
+| 8 | `c8-t004` (0.04), `c8-t008` (0.08), `c8-t016` (0.16) | C8 (0.01), `tau199` (0.0199) |
+| 16 | `c16-t0005` (0.005), `c16-t002` (0.02), `c16-t004` (0.04) | C16 (0.01) |
+
+The worker exposes only the six new settings. At C8 it checks for
+64 critic and target updates and 24,576 total replay draws per decision.
+At C16 it checks for 128 critic and target updates and 40,960 draws.
+The previous target's coefficient after one round is `(1 − τ)^C`.
+C8 at 0.0199 and C16 at 0.01 match this coefficient exactly, though
+the intermediate online critics can differ.

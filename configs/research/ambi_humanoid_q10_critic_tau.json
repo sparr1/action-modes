@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Critic target interpolation at C8 and C16 for frozen Q10 refinement on Humanoid Walk at 300k and Humanoid Run at 1M decisions.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 8,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120,
+    "inner_critic_batch_size": 256,
+    "inner_critic_shuffled_passes": false,
+    "inner_critic_lr": 0.0003,
+    "inner_tau": null,
+    "inner_critic_target_tau": 0.01,
+    "inner_actor_target_tau": 0.01
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/c8-t004",
+      "ablation/c8-t008",
+      "ablation/c8-t016",
+      "ablation/c16-t0005",
+      "ablation/c16-t002",
+      "ablation/c16-t004"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "c8-t001",
+      "variants": {
+        "c8-t001": {"description": "Reuse the existing C8 reference at tau 0.01."},
+        "c8-t00199": {"description": "Reuse the existing tau199 result.", "alg_params": {"inner_critic_target_tau": 0.0199}},
+        "c16-t001": {"description": "Reuse the existing C16 reference at tau 0.01.", "alg_params": {"inner_critic_updates_per_round": 16}},
+        "c8-t004": {"alg_params": {"inner_critic_target_tau": 0.04}},
+        "c8-t008": {"alg_params": {"inner_critic_target_tau": 0.08}},
+        "c8-t016": {"alg_params": {"inner_critic_target_tau": 0.16}},
+        "c16-t0005": {"alg_params": {"inner_critic_updates_per_round": 16, "inner_critic_target_tau": 0.005}},
+        "c16-t002": {"alg_params": {"inner_critic_updates_per_round": 16, "inner_critic_target_tau": 0.02}},
+        "c16-t004": {"alg_params": {"inner_critic_updates_per_round": 16, "inner_critic_target_tau": 0.04}}
+      }
+    }
+  }
+}
