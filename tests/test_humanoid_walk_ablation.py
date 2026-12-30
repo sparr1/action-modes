@@ -188,7 +188,10 @@ def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed, ste
         }
 
 
-LORA_TRAINABLE = {"r1": 569_540, "r16": 879_890, "r32": 1_210_930, "r64": 1_873_010, "r96": 2_535_090}
+LORA_TRAINABLE = {
+    "r1": 569_540, "r4": 631_610, "r8": 714_370, "r16": 879_890,
+    "r32": 1_210_930, "r64": 1_873_010, "r96": 2_535_090,
+}
 
 
 def lora_checkpoint(checkpoint, task, seed, step, *, ent_coef=0.0021):
@@ -642,7 +645,7 @@ def test_validation_requires_requested_workload_and_complete_stream(matrix_path,
                 validate()
             episodes[-1]["model_metrics"][key] = original
         for key, wrong in (
-            ("inner_critic_lora_rank", 8), ("inner_critic_lora_layers", "hidden"),
+            ("inner_critic_lora_rank", config["inner_critic_lora_rank"] + 1), ("inner_critic_lora_layers", "hidden"),
             ("inner_critic_lora_scale", 0.5), ("inner_critic_lora_weight_decay", 0.0),
             ("inner_critic_adaptation", "clone"), ("inner_actor_adaptation", "frozen"),
             ("inner_critic_execution", "standard"), ("inner_critic_updates_per_round", 8),
