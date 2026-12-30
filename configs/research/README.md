@@ -246,3 +246,48 @@ work accounting and launch restrictions.
 soft/soft evaluations at N32/N128, retaining C16/A4/B256 while distributing
 updates across imagined timesteps. Existing round-timing controls are reused
 with their original W&B IDs. See [AUX_STEP_TIMING_625K.md](AUX_STEP_TIMING_625K.md).
+
+## Official TD-MPC2 warm-start evaluation
+
+This comparison uses frozen, single-task [TD-MPC2 weights](https://huggingface.co/nicklashansen/tdmpc2/tree/8fb2a82efb3bae96941da440128fe1332e4394fd/dmcontrol).
+The manifest in `slurm/tdmpc2_weights.py` pins each file by size and SHA-256.
+The loader validates the task, training seed and architecture, names older
+sequential layers, and unpacks the stacked online and target critics.
+Run from the repository root using the locked DMControl Python 3.10 runtime.
+Set ROOT to a new absolute output directory outside the checkout and PYTHON
+to the absolute interpreter path.
+
+```bash
+"$PYTHON" slurm/tdmpc2_weights.py --root "$ROOT/weights"
+"$PYTHON" slurm/tdmpc2_weights.py --root "$ROOT/weights" --verify-only
+# Submit on Hydra after measuring CPU, RAM and time with a smoke job.
+# Set CPUS, MEMORY (Slurm units), WALL and ARRAY to the measured requests
+# and chosen indices. A single array can cover 0-83, or split by GPU type.
+mkdir -p "$ROOT/logs"
+sbatch -p gpus --gres=gpu:1 --cpus-per-task="$CPUS" --mem="$MEMORY" \
+  --time="$WALL" --array="$ARRAY" --output="$ROOT/logs/%A_%a.log" \
+  slurm/tdmpc2_warmstart.sbatch "$ROOT" "$PYTHON" "$(git rev-parse HEAD)"
+"$PYTHON" slurm/tdmpc2_warmstart_report.py "$ROOT" --require-complete
+```
+
+Passing a fourth launcher argument between 2 and 499 runs a short, separate
+smoke pair of that many decisions per arm. Omit `--require-complete` to
+summarize partial progress. Completed pairs appear under `report/` as HTML,
+JSON and CSV. Each task uses three independent released training seeds.
+The 84 jobs cover Dog Stand/Walk/Trot/Run and Humanoid Stand/Walk/Run,
+each at 1, 2, 4 and 8 actual MPPI iterations. The native high-dimensional
+action adjustment runs before the test overrides the effective count. Indices
+are defined by PAIRS in `slurm/tdmpc2_warmstart.py`. Each 28-index block
+contains one checkpoint per task at all four budgets, in descending order.
+
+A job compares both arms on the same GPU. Each starts with seed 55 for both
+environment and controller, then advances both RNG streams through ten
+consecutive 500-decision episodes with action repeat two. Episode starts clear
+the plan. Warm mode shifts the previous optimized action means. Cold mode
+clears only the mean before each decision. Both use native evaluation-mode
+elite selection, 512 candidates, 24 policy sequences, 64 elites, horizon 3,
+temperature 0.5 and std bounds 0.05–2. No training, extra action noise,
+or W&B logging occurs. Runtime includes action selection through CPU readback
+after one untimed warmup, excluding simulation. Compare times within a GPU
+model. The primary contrast is warm minus cold episode return, paired within
+each checkpoint before aggregation across the three training seeds.
