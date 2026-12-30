@@ -405,7 +405,8 @@ TF32-high precision.
 ### Critic-only LoRA rank
 
 Use `slurm/humanoid_walk_ablation.py --dmc-q10-lora-rank` with
-`--task humanoid-walk --checkpoint-step 300000` or
+`--task humanoid-walk --checkpoint-step 300000`,
+`--task humanoid-walk --checkpoint-step 500000` or
 `--task humanoid-run --checkpoint-step 1000000`. Supply the training seed
 (55, 56 or 57), source run, checkpoint and both hashes as above. Set
 `WANDB_MODE=disabled`, run `--preflight`, then provide `--gpu-type` and a

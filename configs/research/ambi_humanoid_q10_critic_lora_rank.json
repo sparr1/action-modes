@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "base_alg_config": "checkpoint",
-  "description": "Critic-only LoRA rank at J8/H3/N128/C16/A4 on frozen Humanoid Walk 300k and Humanoid Run 1M Q10 state checkpoints.",
+  "description": "Critic-only LoRA rank at J8/H3/N128/C16/A4 on frozen Humanoid Walk 300k/500k and Humanoid Run 1M Q10 state checkpoints.",
   "shared_alg_params": {
     "wandb": false,
     "wandb_mode": "disabled",

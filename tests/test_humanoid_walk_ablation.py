@@ -206,7 +206,9 @@ def lora_checkpoint(checkpoint, task, seed, step, *, ent_coef=0.0021):
     )
 
 
-@pytest.mark.parametrize("task,step", [("humanoid-walk", 300_000), ("humanoid-run", 1_000_000)])
+@pytest.mark.parametrize("task,step", [
+    ("humanoid-walk", 300_000), ("humanoid-walk", 500_000), ("humanoid-run", 1_000_000),
+])
 @pytest.mark.parametrize("seed", [55, 56, 57])
 def test_q10_lora_rank_changes_only_critic_adaptation(checkpoint, capsys, task, step, seed):
     from types import SimpleNamespace
@@ -271,7 +273,8 @@ def test_q10_lora_rank_changes_only_critic_adaptation(checkpoint, capsys, task, 
 
 
 @pytest.mark.parametrize("task,step", [
-    ("humanoid-walk", 1_000_000), ("humanoid-run", 300_000), ("humanoid-stand", 1_000_000),
+    ("humanoid-walk", 1_000_000), ("humanoid-run", 300_000), ("humanoid-run", 500_000),
+    ("humanoid-walk", 400_000), ("humanoid-stand", 1_000_000),
 ])
 def test_q10_lora_rank_rejects_other_checkpoints(task, step):
     with pytest.raises(SystemExit, match="2"):

@@ -45,7 +45,7 @@ WALK_GRID_CHECKPOINTS = {
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
 WALK_Q10_GRID_STEPS = (300_000, STEP)
-Q10_LORA_RANK_STEPS = {"humanoid-walk": 300_000, "humanoid-run": STEP}
+Q10_LORA_RANK_STEPS = {"humanoid-walk": (300_000, 500_000), "humanoid-run": (STEP,)}
 HUMANOID_TASKS = ("humanoid-walk", "humanoid-run", "humanoid-stand")
 DMC_POSTTANH_TASKS = (*HUMANOID_TASKS, "dog-walk", "dog-trot", "dog-run", "dog-stand")
 CAMPAIGNS = {
@@ -118,7 +118,9 @@ def validate_checkpoint(
 def validate_dmc_posttanh_checkpoint(
     checkpoint, checkpoint_sha256, metadata_sha256, *, task, training_seed, q10=False, step=STEP,
 ):
-    allowed_steps = WALK_Q10_GRID_STEPS if q10 and task == "humanoid-walk" else (STEP,)
+    allowed_steps = (STEP,)
+    if q10 and task == "humanoid-walk":
+        allowed_steps = WALK_Q10_GRID_STEPS + Q10_LORA_RANK_STEPS[task]
     if step not in allowed_steps:
         raise ValueError(f"Unsupported {task} ablation checkpoint step: {step}.")
     context = _load_checked_checkpoint(checkpoint, checkpoint_sha256, metadata_sha256)
@@ -256,7 +258,7 @@ def main(argv=None):
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
     factorial.add_argument("--dmc-q10-sweep", action="store_true", help="Select the 16 one-axis settings for a final DMC Q10 checkpoint.")
     factorial.add_argument("--dmc-q10-lora-rank", action="store_true",
-                           help="Select four critic LoRA ranks at 300k for Humanoid Walk or 1M for Humanoid Run.")
+                           help="Select four critic LoRA ranks at 300k or 500k for Humanoid Walk or 1M for Humanoid Run.")
     factorial.add_argument("--dmc-q10-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid Q10 checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
@@ -285,8 +287,8 @@ def main(argv=None):
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
     if args.dmc_q10_lora_rank:
-        if args.checkpoint_step != Q10_LORA_RANK_STEPS.get(args.task):
-            parser.error("--dmc-q10-lora-rank requires humanoid-walk at 300000 or humanoid-run at 1000000.")
+        if args.checkpoint_step not in Q10_LORA_RANK_STEPS.get(args.task, ()):
+            parser.error("--dmc-q10-lora-rank requires humanoid-walk at 300000 or 500000, or humanoid-run at 1000000.")
         matrix_path = Q10_LORA_RANK_MATRIX
     elif args.walk_q10_grid:
         if args.checkpoint_step not in WALK_Q10_GRID_STEPS:
