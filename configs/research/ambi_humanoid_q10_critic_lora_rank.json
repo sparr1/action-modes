@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Critic-only LoRA rank at J8/H3/N128/C16/A4 on frozen Humanoid Walk 300k and Humanoid Run 1M Q10 state checkpoints.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120,
+    "inner_actor_adaptation": "clone",
+    "inner_critic_adaptation": "lora_rl",
+    "inner_critic_execution": "packed",
+    "inner_critic_lora_layers": "input_hidden",
+    "inner_critic_lora_scale": 1.0,
+    "inner_critic_lora_weight_decay": 0.0002,
+    "inner_critic_lr": 0.0003,
+    "inner_actor_lr": 0.0003,
+    "inner_temperature_mode": "inherit_outer",
+    "inner_tau": null,
+    "inner_critic_target_tau": 0.01,
+    "inner_critic_target_update_interval": 1,
+    "inner_replay_scope": "action"
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": ["ablation/r16", "ablation/r32", "ablation/r64", "ablation/r96"]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "c16",
+      "variants": {
+        "c16": {
+          "description": "Reuse the historical dense J8/H3/N128/C16/A4 result for this checkpoint.",
+          "alg_params": {
+            "inner_critic_adaptation": "clone",
+            "inner_critic_execution": "standard",
+            "inner_critic_lora_layers": null,
+            "inner_critic_lora_scale": null,
+            "inner_critic_lora_weight_decay": null
+          }
+        },
+        "r16": {"alg_params": {"inner_critic_lora_rank": 16}},
+        "r32": {"alg_params": {"inner_critic_lora_rank": 32}},
+        "r64": {"alg_params": {"inner_critic_lora_rank": 64}},
+        "r96": {"alg_params": {"inner_critic_lora_rank": 96}}
+      }
+    }
+  }
+}

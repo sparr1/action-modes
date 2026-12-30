@@ -5,7 +5,8 @@ import pytest
 
 from slurm.humanoid_walk_ablation import (
     DMC_POSTTANH_TASKS, DOG_TROT_FACTORIAL_GRID_MATRIX, DOG_TROT_FACTORIAL_MATRIX, DOG_TROT_MATRIX, GRAPH, MATRIX,
-    WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_Q10_GRID_MATRIX, WALK_ROLLOUT_SWEEP_MATRIX,
+    Q10_LORA_RANK_MATRIX, WALK_FACTORIAL_GRID_MATRIX, WALK_GRID_CHECKPOINTS, WALK_Q10_GRID_MATRIX,
+    WALK_ROLLOUT_SWEEP_MATRIX,
     expected_workload, main, validate_checkpoint, validate_dmc_posttanh_checkpoint, validate_result,
 )
 from utils.ambi_research import load_preset_matrix, resolve_preset
@@ -185,6 +186,118 @@ def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed, ste
             "inner_critic_optimizer_steps": j * c, "inner_actor_optimizer_steps": j * a,
             "inner_cuda_graph_used": 1, "inner_compile_fallback": 0,
         }
+
+
+LORA_TRAINABLE = {"r16": 879_890, "r32": 1_210_930, "r64": 1_873_010, "r96": 2_535_090}
+
+
+def lora_checkpoint(checkpoint, task, seed, step, *, ent_coef=0.0021):
+    return q10_checkpoint(
+        checkpoint, task, seed, step=step, model_size=5, q_num_bins=101, dropout=0.01,
+        outer_critic_target="reward_only", inner_sac_critic_target="reward_only",
+        inner_actor_adaptation="clone", inner_critic_adaptation="clone",
+        inner_critic_target_initialization="online", inner_bootstrap_source="inner_target",
+        inner_actor_lr=0.0003, inner_critic_lr=0.0003, inner_critic_dropout_enabled=True,
+        inner_critic_target_tau=0.01, inner_critic_target_update_interval=1,
+        inner_replay_scope="action", inner_actor_scope="action", inner_critic_scope="action",
+        mppi_terminal_q_reduction="min_all",
+        sac_actor_loss_scale_mode="tdmpc2_percentile_range", inner_actor_loss_scale_update="per_update",
+        ent_coef=ent_coef, inner_temperature=0.0021, wandb=True, wandb_mode="online",
+    )
+
+
+@pytest.mark.parametrize("task,step", [("humanoid-walk", 300_000), ("humanoid-run", 1_000_000)])
+@pytest.mark.parametrize("seed", [55, 56, 57])
+def test_q10_lora_rank_changes_only_critic_adaptation(checkpoint, capsys, task, step, seed):
+    from types import SimpleNamespace
+    import torch
+    from RL.tdmpc2_core.whole_inner_graph import validate_training_graph
+    from tests.test_ambi_root_local_sac import _build_cfg
+
+    weights, weight_hash, metadata_hash = lora_checkpoint(checkpoint, task, seed, step)
+    args = ["--dmc-q10-lora-rank", "--task", task, "--checkpoint-step", str(step)]
+    main([*args, "--list-settings"])
+    assert capsys.readouterr().out.splitlines() == list(LORA_TRAINABLE)
+    source = f"entity/ambi/{task}-{seed}"
+    main([
+        *args, "--preflight", "--training-seed", str(seed), "--source-run", source,
+        "--checkpoint", str(weights), "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+    ])
+    assert json.loads(capsys.readouterr().out) == {
+        "checkpoint_step": step, "source_run": source, "training_seed": seed, "task": task,
+        "settings": list(LORA_TRAINABLE),
+    }
+    context = validate_dmc_posttanh_checkpoint(
+        weights, weight_hash, metadata_hash, task=task, training_seed=seed, q10=True, step=step,
+    )
+    baseline = resolve_preset(WALK_Q10_GRID_MATRIX, "ablation/j8-c16-a4", checkpoint_context=context)
+    matrix = load_preset_matrix(Q10_LORA_RANK_MATRIX)
+    assert matrix["comparisons"]["ablation"]["reference"] == "c16"
+    assert set(matrix["comparisons"]["ablation"]["variants"]) == set(LORA_TRAINABLE) | {"c16"}
+    reference = resolve_preset(Q10_LORA_RANK_MATRIX, "ablation/c16", checkpoint_context=context)
+    assert reference["algorithm_config"]["alg_params"]["inner_critic_adaptation"] == "clone"
+    for setting in LORA_TRAINABLE:
+        resolved = resolve_preset(Q10_LORA_RANK_MATRIX, f"ablation/{setting}", checkpoint_context=context)
+        assert resolved["evaluation"] == {
+            **baseline["evaluation"], "default_presets": [f"ablation/{name}" for name in LORA_TRAINABLE],
+        }
+        params = resolved["algorithm_config"]["alg_params"]
+        assert params == {
+            **baseline["algorithm_config"]["alg_params"],
+            "inner_critic_adaptation": "lora_rl", "inner_critic_execution": "packed",
+            "inner_critic_lora_rank": int(setting[1:]), "inner_critic_lora_layers": "input_hidden",
+            "inner_critic_lora_scale": 1.0, "inner_critic_lora_weight_decay": 0.0002,
+        }
+        cfg = _build_cfg(**params)
+        assert cfg.inner_critic_adaptation == "lora_rl" and cfg.inner_actor_adaptation == "clone"
+        assert cfg.inner_critic_execution == "packed"
+        assert cfg.inner_critic_lora_rank == int(setting[1:])
+        assert cfg.inner_critic_lora_layers == "input_hidden"
+        assert cfg.inner_critic_lora_scale == 1.0 and cfg.inner_critic_lora_weight_decay == 0.0002
+        assert cfg.inner_critic_target_tau == 0.01 and cfg.inner_critic_target_update_interval == 1
+        assert cfg.inner_actor_lr == cfg.inner_critic_lr == 0.0003
+        assert cfg.inner_temperature_mode == "inherit_outer" and cfg.ent_coef == 0.0021
+        assert cfg.inner_temperature_updates_per_action == 0
+        assert cfg.inner_replay_capacity == 5120 and cfg.inner_batch_size == 256
+        assert cfg.inner_rollout_horizon == 3 and cfg.inner_rollouts_per_round == 128
+        assert not cfg.wandb and cfg.wandb_mode == "disabled"
+        engine = SimpleNamespace(cfg=cfg, device=torch.device("cuda"), _active_trace=None, _retrace_enabled=False)
+        validate_training_graph(engine, frozen_mean_evaluation=True)
+        assert expected_workload(params) == {
+            "inner_rounds": 8, "inner_model_steps": 3072,
+            "inner_critic_optimizer_steps": 128, "inner_actor_optimizer_steps": 32,
+            "inner_cuda_graph_used": 1, "inner_compile_fallback": 0,
+        }
+
+
+@pytest.mark.parametrize("task,step", [
+    ("humanoid-walk", 1_000_000), ("humanoid-run", 300_000), ("humanoid-stand", 1_000_000),
+])
+def test_q10_lora_rank_rejects_other_checkpoints(task, step):
+    with pytest.raises(SystemExit, match="2"):
+        main(["--dmc-q10-lora-rank", "--task", task, "--checkpoint-step", str(step), "--list-settings"])
+
+
+def test_q10_lora_rank_preflight_checks_outer_alpha_even_when_inner_setting_matches(checkpoint):
+    weights, weight_hash, metadata_hash = lora_checkpoint(checkpoint, "humanoid-run", 55, 1_000_000, ent_coef=0.0001)
+    with pytest.raises(ValueError, match="ent_coef"):
+        main([
+            "--dmc-q10-lora-rank", "--task", "humanoid-run", "--training-seed", "55",
+            "--source-run", "entity/ambi/run", "--checkpoint", str(weights), "--preflight",
+            "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+        ])
+
+
+def test_q10_lora_rank_worker_cannot_rerun_dense_control(checkpoint, capsys, tmp_path):
+    weights, weight_hash, metadata_hash = lora_checkpoint(checkpoint, "humanoid-run", 55, 1_000_000)
+    with pytest.raises(SystemExit, match="2"):
+        main([
+            "--dmc-q10-lora-rank", "--task", "humanoid-run", "--training-seed", "55",
+            "--source-run", "entity/ambi/run", "--checkpoint", str(weights),
+            "--checkpoint-sha256", weight_hash, "--metadata-sha256", metadata_hash,
+            "--gpu-type", "test", "--output", str(tmp_path / "out"), "--setting", "c16",
+        ])
+    assert "--setting must be one of" in capsys.readouterr().err
 
 
 def test_walk_q10_grid_rejects_other_tasks_steps_and_sweeps():
@@ -473,9 +586,13 @@ def test_humanoid_walk_rollout_sweep_preserves_reference_and_retains_all_rollout
 @pytest.mark.parametrize("matrix_path,setting,q10", [
     *product([MATRIX], ["j0", "j12", "c0", "h1", "h5"], [False, True]),
     (WALK_Q10_GRID_MATRIX, "j4-c12-a2", True),
+    *product([Q10_LORA_RANK_MATRIX], LORA_TRAINABLE, [True]),
 ])
 def test_validation_requires_requested_workload_and_complete_stream(matrix_path, setting, checkpoint, q10):
-    if q10:
+    if matrix_path == Q10_LORA_RANK_MATRIX:
+        checkpoint = lora_checkpoint(checkpoint, "humanoid-run", 55, 1_000_000)
+        context = validate_dmc_posttanh_checkpoint(*checkpoint, task="humanoid-run", training_seed=55, q10=True)
+    elif q10:
         task, seed = "humanoid-walk", 55
         checkpoint = q10_checkpoint(checkpoint, task, seed)
         context = validate_dmc_posttanh_checkpoint(*checkpoint, task=task, training_seed=seed, q10=True)
@@ -504,8 +621,41 @@ def test_validation_requires_requested_workload_and_complete_stream(matrix_path,
     def validate():
         validate_result(payload, resolved, checkpoint[1], sampling, 500, matrix_path=matrix_path)
 
+    if matrix_path == Q10_LORA_RANK_MATRIX:
+        config = payload["results"][0]["resolved_config"]
+        config.update(inner_tau=0.01, inner_actor_target_tau=0.01)
+        for episode in episodes:
+            episode["model_metrics"].update(
+                inner_critic_target_updates=128, inner_replay_draws=40960,
+                inner_critic_trainable_params=LORA_TRAINABLE[setting], inner_actor_trainable_params=548906,
+                inner_alpha=0.002099999925121665, inner_temperature_optimizer_steps=0,
+            )
+        validate()
+        for key in ("inner_replay_draws", "inner_critic_target_updates", "inner_critic_trainable_params",
+                    "inner_actor_trainable_params", "inner_temperature_optimizer_steps", "inner_alpha"):
+            original = episodes[-1]["model_metrics"][key]
+            episodes[-1]["model_metrics"][key] -= 1
+            with pytest.raises(ValueError, match=key):
+                validate()
+            episodes[-1]["model_metrics"][key] = original
+        for key, wrong in (
+            ("inner_critic_lora_rank", 8), ("inner_critic_lora_layers", "hidden"),
+            ("inner_critic_lora_scale", 0.5), ("inner_critic_lora_weight_decay", 0.0),
+            ("inner_critic_adaptation", "clone"), ("inner_actor_adaptation", "frozen"),
+            ("inner_critic_execution", "standard"), ("inner_critic_updates_per_round", 8),
+            ("inner_critic_target_tau", 0.02), ("inner_critic_target_update_interval", 2),
+            ("inner_temperature_mode", "auto"), ("inner_replay_scope", "episode"),
+            ("inner_actor_scope", "episode"), ("inner_critic_scope", "episode"),
+            ("ent_coef", 0.0001), ("mppi_terminal_q_reduction", "mean_all"),
+            ("inner_actor_lr", 0.0006), ("inner_critic_lr", 0.0006), ("wandb", True),
+        ):
+            original = config[key]
+            config[key] = wrong
+            with pytest.raises(ValueError, match=key):
+                validate()
+            config[key] = original
     validate()
-    if matrix_path == WALK_Q10_GRID_MATRIX:
+    if matrix_path in (WALK_Q10_GRID_MATRIX, Q10_LORA_RANK_MATRIX):
         config = payload["results"][0]["resolved_config"]
         config["inner_batch_size"] = 128
         with pytest.raises(ValueError, match="inner_batch_size"):

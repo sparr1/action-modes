@@ -384,7 +384,8 @@ All three modes default to a 1M-decision Q10 checkpoint for training seed 55, 56
 `--list-settings` to see the selector names and `--preflight` to verify inputs
 without CUDA.
 
-Only `--walk-q10-grid` also accepts `--checkpoint-step 300000`. Pass this
+Among these three modes, only `--walk-q10-grid` also accepts
+`--checkpoint-step 300000`. Pass this
 option to both preflight and evaluation, with the weights and sidecar from
 300,000 training decisions. The grid uses the same matrix and episode protocol
 at both steps. Keep separate output directories for each checkpoint, training
@@ -400,3 +401,30 @@ actions. Environment and controller RNG streams both start at seed 55 and
 advance continuously across episodes. The J=0 setting executes the frozen
 prior mean. Active refinement uses strict compiled vmap CUDA graphs with
 TF32-high precision.
+
+### Critic-only LoRA rank
+
+Use `slurm/humanoid_walk_ablation.py --dmc-q10-lora-rank` with
+`--task humanoid-walk --checkpoint-step 300000` or
+`--task humanoid-run --checkpoint-step 1000000`. Supply the training seed
+(55, 56 or 57), source run, checkpoint and both hashes as above. Set
+`WANDB_MODE=disabled`, run `--preflight`, then provide `--gpu-type` and a
+separate `--output` directory for each `--setting`. The [rank matrix](ambi_humanoid_q10_critic_lora_rank.json)
+exposes `r16`, `r32`, `r64` and `r96` to the worker. Reuse the historical
+dense C16 returns from the same checkpoint and check the episode start
+hashes before pairing.
+
+Each decision starts with a fresh dense actor and ten critics adapted with
+LoRA-RL on the input and hidden layers. Only rank varies between the four
+settings. All use `packed` execution, scale 1, adapter weight decay 0.0002
+and the inherited entropy coefficient 0.0021. Actor and critic learning
+rates are 0.0003. The eight rounds each generate 128 three-step trajectories
+and run 16 critic updates followed by four actor updates. Both components
+sample batches of 256 with replacement. The dense target tracks the
+effective critic weights with τ = 0.01 after each critic update.
+
+The worker checks the trainable parameter counts, 128 critic and target
+updates, 32 actor updates and 40,960 replay draws per decision. Compare
+returns over the ten consecutive episodes. The historical dense control
+used standard execution, so its timing also reflects a different execution
+path.

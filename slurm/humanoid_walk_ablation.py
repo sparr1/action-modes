@@ -23,6 +23,7 @@ DOG_TROT_FACTORIAL_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_f
 DOG_TROT_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_dog_trot_posttanh_1m_factorial_grid.json"
 WALK_FACTORIAL_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_factorial_grid.json"
 WALK_Q10_GRID_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_q10_1m_factorial_grid.json"
+Q10_LORA_RANK_MATRIX = ROOT / "configs/research/ambi_humanoid_q10_critic_lora_rank.json"
 WALK_ROLLOUT_SWEEP_MATRIX = ROOT / "configs/research/ambi_humanoid_walk_posttanh_1m_rollout_sweep.json"
 WALK_GRID_CHECKPOINTS = {
     55: (
@@ -44,6 +45,7 @@ WALK_GRID_CHECKPOINTS = {
 GRAPH = "frozen_mean_cuda_graph_v1"
 STEP = 1_000_000
 WALK_Q10_GRID_STEPS = (300_000, STEP)
+Q10_LORA_RANK_STEPS = {"humanoid-walk": 300_000, "humanoid-run": STEP}
 HUMANOID_TASKS = ("humanoid-walk", "humanoid-run", "humanoid-stand")
 DMC_POSTTANH_TASKS = (*HUMANOID_TASKS, "dog-walk", "dog-trot", "dog-run", "dog-stand")
 CAMPAIGNS = {
@@ -58,6 +60,13 @@ Q10_CRITIC_PROFILE = {
     "outer_q_target_reduction": "min_all",
     "inner_q_actor_reduction": "mean_all",
     "inner_q_target_reduction": "min_all",
+}
+Q10_LORA_INHERITED = {
+    "ent_coef": 0.0021,
+    "mppi_terminal_q_reduction": "min_all",
+    "inner_actor_scope": "action",
+    "inner_critic_scope": "action",
+    "inner_critic_target_initialization": "online",
 }
 Q10_TRAINING_PROFILE = {
     **Q10_CRITIC_PROFILE,
@@ -186,16 +195,44 @@ def validate_result(payload, resolved, checkpoint_sha256, sampling, max_steps, *
                 or config["inner_replay_capacity"] != parameters["inner_replay_capacity"]
                 or config["inner_solve_interval"] != 1):
             raise ValueError("Expected one strict compiled vmap graph replay per decision with action-local replay.")
-        if matrix_path == WALK_Q10_GRID_MATRIX:
+        if matrix_path in (WALK_Q10_GRID_MATRIX, Q10_LORA_RANK_MATRIX):
             for key in ("inner_rounds", "inner_rollout_horizon", "inner_rollouts_per_round", "inner_batch_size",
                         "inner_critic_updates_per_round", "inner_actor_updates_per_round", "inner_cuda_graph"):
                 if config.get(key) != parameters[key]:
-                    raise ValueError(f"Humanoid Walk Q10 grid mismatch for {key}.")
+                    raise ValueError(f"Q10 ablation mismatch for {key}.")
+        if matrix_path == Q10_LORA_RANK_MATRIX:
+            for key in ("inner_actor_adaptation", "inner_critic_adaptation", "inner_critic_execution",
+                        "inner_critic_lora_rank", "inner_critic_lora_layers", "inner_critic_lora_scale",
+                        "inner_critic_lora_weight_decay", "inner_temperature_mode", "inner_actor_lr",
+                        "inner_critic_lr", "inner_critic_target_tau", "inner_critic_target_update_interval",
+                        "inner_replay_sampling", "inner_replay_scope", "wandb", "wandb_mode"):
+                if config.get(key) != parameters[key]:
+                    raise ValueError(f"Q10 LoRA rank mismatch for {key}.")
+            for key, expected in Q10_LORA_INHERITED.items():
+                if config.get(key) != expected:
+                    raise ValueError(f"Q10 LoRA rank requires {key}={expected!r}.")
     elif result.get("graph_replays", 0) or config["inner_operator"] != "none":
         raise ValueError("J0 must execute only the frozen policy prior.")
     workload = expected_workload(parameters)
+    if matrix_path == Q10_LORA_RANK_MATRIX:
+        # Each Humanoid head trains two rank-r projections (533→512, 512→512),
+        # two biases with LayerNorm, and the 101-bin output layer.
+        rank = parameters["inner_critic_lora_rank"]
+        workload.update(
+            inner_critic_trainable_params=10 * (rank * (533 + 3 * 512) + 6 * 512 + 513 * 101),
+            inner_actor_trainable_params=548_906,
+            inner_critic_target_updates=workload["inner_critic_optimizer_steps"],
+            inner_temperature_optimizer_steps=0,
+            inner_replay_draws=parameters["inner_batch_size"] * (
+                workload["inner_critic_optimizer_steps"] + workload["inner_actor_optimizer_steps"]
+            ),
+        )
     for episode in episodes:
         metrics = episode["model_metrics"]
+        if matrix_path == Q10_LORA_RANK_MATRIX and not math.isclose(
+            metrics.get("inner_alpha", math.nan), config["ent_coef"], rel_tol=1e-6,
+        ):
+            raise ValueError("Expected inner_alpha to match the inherited Q10 entropy coefficient.")
         for key, expected in workload.items():
             if metrics.get(key) != expected:
                 raise ValueError(f"Unexpected workload in episode {episode['episode_index']} for {key}: "
@@ -218,6 +255,8 @@ def main(argv=None):
     factorial.add_argument("--dmc-posttanh-sweep", action="store_true", help="Select the 16 one-axis settings for a 1M DMC checkpoint.")
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
     factorial.add_argument("--dmc-q10-sweep", action="store_true", help="Select the 16 one-axis settings for a final DMC Q10 checkpoint.")
+    factorial.add_argument("--dmc-q10-lora-rank", action="store_true",
+                           help="Select four critic LoRA ranks at 300k for Humanoid Walk or 1M for Humanoid Run.")
     factorial.add_argument("--dmc-q10-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid Q10 checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")
@@ -232,7 +271,7 @@ def main(argv=None):
     dog_factorial = args.factorial or args.factorial_grid
     walk_sweep = args.walk_factorial_grid or args.walk_rollout_sweep
     dmc_horizon = args.dmc_posttanh_horizon or args.dmc_q10_horizon
-    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon or args.walk_q10_grid
+    dmc_q10 = args.dmc_q10_sweep or args.dmc_q10_horizon or args.walk_q10_grid or args.dmc_q10_lora_rank
     dmc_sweep = args.dmc_posttanh_sweep or dmc_q10 or dmc_horizon
     if args.walk_q10_grid and args.task != "humanoid-walk":
         parser.error("--walk-q10-grid requires --task humanoid-walk.")
@@ -245,7 +284,11 @@ def main(argv=None):
         parser.error("--source-run requires a DMC post-tanh sweep.")
     if dog_factorial and (args.task != "dog-trot" or args.checkpoint_step != STEP):
         parser.error("Dog Trot factorial settings require --task dog-trot and the 1000000 checkpoint.")
-    if args.walk_q10_grid:
+    if args.dmc_q10_lora_rank:
+        if args.checkpoint_step != Q10_LORA_RANK_STEPS.get(args.task):
+            parser.error("--dmc-q10-lora-rank requires humanoid-walk at 300000 or humanoid-run at 1000000.")
+        matrix_path = Q10_LORA_RANK_MATRIX
+    elif args.walk_q10_grid:
         if args.checkpoint_step not in WALK_Q10_GRID_STEPS:
             parser.error("--walk-q10-grid requires the 300000 or 1000000 checkpoint.")
         matrix_path = WALK_Q10_GRID_MATRIX
@@ -269,7 +312,7 @@ def main(argv=None):
     if dmc_horizon:
         reference = matrix["comparisons"]["ablation"]["reference"]
         settings = ["h1", reference, "h5"]
-    elif dog_factorial or walk_sweep or args.walk_q10_grid:
+    elif dog_factorial or walk_sweep or args.walk_q10_grid or args.dmc_q10_lora_rank:
         settings = [selector.split("/", 1)[1] for selector in matrix["evaluation"]["default_presets"]]
     else:
         settings = list(matrix["comparisons"]["ablation"]["variants"])
@@ -294,6 +337,10 @@ def main(argv=None):
             args.checkpoint, args.checkpoint_sha256, args.metadata_sha256,
             task=args.task, training_seed=seed, q10=dmc_q10, step=args.checkpoint_step,
         )
+        if args.dmc_q10_lora_rank:
+            for key, expected in Q10_LORA_INHERITED.items():
+                if context.trial_run_params["alg_params"].get(key) != expected:
+                    raise ValueError(f"Expected the saved Q10 {key}={expected!r}.")
     elif walk_sweep:
         seed = args.training_seed
         source_run, weight_hash, sidecar_hash = WALK_GRID_CHECKPOINTS[seed]
