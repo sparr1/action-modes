@@ -258,7 +258,7 @@ def main(argv=None):
     factorial.add_argument("--dmc-posttanh-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid checkpoint.")
     factorial.add_argument("--dmc-q10-sweep", action="store_true", help="Select the 16 one-axis settings for a final DMC Q10 checkpoint.")
     factorial.add_argument("--dmc-q10-lora-rank", action="store_true",
-                           help="Select four critic LoRA ranks at 300k or 500k for Humanoid Walk or 1M for Humanoid Run.")
+                           help="Select critic LoRA ranks at 300k or 500k for Humanoid Walk or 1M for Humanoid Run.")
     factorial.add_argument("--dmc-q10-horizon", action="store_true", help="Select H1/H3/H5 for a final Humanoid Q10 checkpoint.")
     parser.add_argument("--training-seed", type=int, choices=WALK_GRID_CHECKPOINTS, help="Select checkpoint seed 55, 56 or 57.")
     parser.add_argument("--source-run", help="Verified entity/project/run_id for the DMC checkpoint.")

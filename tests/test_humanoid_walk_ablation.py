@@ -188,7 +188,7 @@ def test_walk_q10_grid_preserves_one_axis_protocol(checkpoint, capsys, seed, ste
         }
 
 
-LORA_TRAINABLE = {"r16": 879_890, "r32": 1_210_930, "r64": 1_873_010, "r96": 2_535_090}
+LORA_TRAINABLE = {"r1": 569_540, "r16": 879_890, "r32": 1_210_930, "r64": 1_873_010, "r96": 2_535_090}
 
 
 def lora_checkpoint(checkpoint, task, seed, step, *, ent_coef=0.0021):

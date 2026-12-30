@@ -41,7 +41,7 @@
     "episode_sampling": "consecutive",
     "environment_seed": 55,
     "num_episodes": 10,
-    "default_presets": ["ablation/r16", "ablation/r32", "ablation/r64", "ablation/r96"]
+    "default_presets": ["ablation/r1", "ablation/r16", "ablation/r32", "ablation/r64", "ablation/r96"]
   },
   "comparisons": {
     "ablation": {
@@ -57,6 +57,7 @@
             "inner_critic_lora_weight_decay": null
           }
         },
+        "r1": {"alg_params": {"inner_critic_lora_rank": 1}},
         "r16": {"alg_params": {"inner_critic_lora_rank": 16}},
         "r32": {"alg_params": {"inner_critic_lora_rank": 32}},
         "r64": {"alg_params": {"inner_critic_lora_rank": 64}},

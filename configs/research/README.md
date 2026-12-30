@@ -411,7 +411,8 @@ Use `slurm/humanoid_walk_ablation.py --dmc-q10-lora-rank` with
 (55, 56 or 57), source run, checkpoint and both hashes as above. Set
 `WANDB_MODE=disabled`, run `--preflight`, then provide `--gpu-type` and a
 separate `--output` directory for each `--setting`. The [rank matrix](ambi_humanoid_q10_critic_lora_rank.json)
-exposes `r16`, `r32`, `r64` and `r96` to the worker. Reuse the historical
+exposes `r1`, `r16`, `r32`, `r64` and `r96` to the worker. Use `--setting r1`
+for rank one with the same direct multiplier of 1. Reuse the historical
 dense C16 returns from the same checkpoint and check the episode start
 hashes before pairing.
 
