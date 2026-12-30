@@ -17,6 +17,9 @@ REPLICAS = (1, 2, 3)
 ITERATIONS = (1, 2, 4, 8)
 MODES = ("warm", "cold")
 EPISODES = 10
+MAIN_COMMIT = "a360141011bbfb7f021fa207aecc1bc3f39614bc"
+RELEASE = "8fb2a82efb3bae96941da440128fe1332e4394fd"
+LEGACY = {("humanoid-run", 3), ("humanoid-stand", 3), ("humanoid-walk", 3)}
 
 
 def _finite(value):
@@ -48,26 +51,47 @@ def _read(path, task, replica, iterations, mode):
     return row
 
 
-def collect(root):
+def collect(root, legacy_root=None):
     """Use only complete pairs. Each replica contributes one mean to a task cell."""
     missing, episodes, replicas, summary = [], [], [], []
     checkpoints = {}
-    commit = None
+    merge = legacy_root is not None
+    if merge and (root / "report").resolve() == (legacy_root / "report").resolve():
+        raise ValueError("The legacy report must have a separate directory")
+    commit = MAIN_COMMIT if merge else None
+    legacy_commit = None
     for task, iterations in product(TASKS, ITERATIONS):
         cell = []
         for replica in REPLICAS:
             stem = f"{task}-{replica}-i{iterations}"
+            legacy = merge and (task, replica) in LEGACY
+            source = legacy_root if legacy else root
             pair = {}
             for mode in MODES:
-                path = root / "results" / f"{stem}-{mode}.json"
+                path = source / "results" / f"{stem}-{mode}.json"
                 if not path.exists():
                     missing.append(path.name)
                     continue
                 row = _read(path, task, replica, iterations, mode)
-                if commit is None:
-                    commit = row["commit"]
-                if row["commit"] != commit:
-                    raise ValueError(f"{path}: inconsistent commit")
+                if merge and row.get("release") != RELEASE:
+                    raise ValueError(f"{path}: incorrect release")
+                if legacy:
+                    if row.get("input_transform") != "symlog":
+                        raise ValueError(f"{path}: expected symlog input_transform")
+                    revision = row["commit"]
+                    if revision == MAIN_COMMIT or not re.fullmatch("[0-9a-f]{40}", revision):
+                        raise ValueError(f"{path}: invalid legacy commit")
+                    if legacy_commit is None:
+                        legacy_commit = revision
+                    if revision != legacy_commit:
+                        raise ValueError(f"{path}: inconsistent legacy commit")
+                else:
+                    if merge and row.get("input_transform", "raw") != "raw":
+                        raise ValueError(f"{path}: expected raw input_transform")
+                    if commit is None:
+                        commit = row["commit"]
+                    if row["commit"] != commit:
+                        raise ValueError(f"{path}: inconsistent commit")
                 sha = row["checkpoint_sha256"]
                 if checkpoints.setdefault((task, replica), sha) != sha:
                     raise ValueError(f"{path}: inconsistent checkpoint_sha256")
@@ -78,6 +102,8 @@ def collect(root):
             if warm["initial_obs_sha256"] != cold["initial_obs_sha256"]:
                 raise ValueError(f"{stem}: mismatched initial observations")
             identity = dict(task=task, iterations=iterations, replica=replica)
+            if merge:
+                identity.update(input_transform="symlog" if legacy else "raw", commit=warm["commit"])
             differences = 0
             for index, (w, c) in enumerate(zip(warm["returns"], cold["returns"])):
                 match = warm["first_action_sha256"][index] == cold["first_action_sha256"][index]
@@ -99,7 +125,10 @@ def collect(root):
                             warm_wins=sum(d > 0 for d in deltas),
                             action_mismatches=sum(r["action_mismatches"] for r in cell)))
     expected = len(TASKS) * len(ITERATIONS) * len(REPLICAS)
-    return dict(complete=not missing, commit=commit, seed=55, episodes_per_replica=EPISODES,
+    extra = (dict(legacy_commit=legacy_commit, release=RELEASE,
+                  legacy_input_transform="symlog", legacy_checkpoints=sorted(LEGACY))
+             if merge else {})
+    return dict(**extra, complete=not missing, commit=commit, seed=55, episodes_per_replica=EPISODES,
                 pairs=len(replicas), expected_pairs=expected, missing=missing,
                 summary=summary, replicas=replicas, episodes=episodes)
 
@@ -144,6 +173,11 @@ h2{border-top:1px solid #dee4ed;padding-top:1em}aside{color:#972f07}pre{overflow
                """<p>Each replica contributes its mean over ten episodes, starting with seed 55.
 Only complete pairs count. Curves show mean return by planning iterations.
 Δ is warm minus cold. SD describes the paired differences across replicas.</p>"""]
+    if "legacy_commit" in data:
+        content[0] = content[0].replace("TD-MPC2 warm start", "TD-MPC2 warm start with inferred symlog inputs")
+        content.append("<aside>For replica 3 of humanoid-run, humanoid-stand and humanoid-walk, "
+                       "this analysis uses a separate run with an inferred symlog input transform. "
+                       "All other checkpoints use raw observations. Missing reruns stay pending.</aside>")
     warnings = [f'{r["task"]} replica {r["replica"]}, {r["iterations"]} iterations '
                 f'({r["warm_gpu"]} / {r["cold_gpu"]}) — {r["action_mismatches"]} of 10'
                 for r in data["replicas"] if r["action_mismatches"]]
@@ -165,7 +199,12 @@ Only complete pairs count. Curves show mean return by planning iterations.
     if data["missing"]:
         content.append("<details><summary>Pending results</summary><pre>"
                        + "\n".join(data["missing"]) + "</pre></details>")
-    content.append("<p>Source commit <code>" + html.escape(data["commit"] or "pending") + "</code></p>")
+    if "legacy_commit" in data:
+        content.append(f'<p>Raw input commit <code>{data["commit"]}</code><br>'
+                       f'Symlog input commit <code>{data["legacy_commit"] or "pending"}</code><br>'
+                       f'Weight release <code>{data["release"]}</code></p>')
+    else:
+        content.append("<p>Source commit <code>" + html.escape(data["commit"] or "pending") + "</code></p>")
     return "\n".join(content)
 
 
@@ -177,6 +216,9 @@ def write_report(root, data):
         replicas="task iterations replica warm cold delta warm_ms cold_ms warm_gpu cold_gpu action_mismatches checkpoint_sha256".split(),
         episodes="task iterations replica episode warm cold delta first_action_match".split(),
     )
+    if "legacy_commit" in data:
+        for name in ("replicas", "episodes"):
+            fields[name].extend(["input_transform", "commit"])
     for filename in ("episodes.csv", "replicas.csv", "summary.csv", "summary.json", "index.html"):
         with NamedTemporaryFile("w", dir=output, encoding="utf-8", newline="", delete=False) as f:
             if filename.endswith(".csv"):
@@ -195,16 +237,19 @@ def write_report(root, data):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
+    parser.add_argument("--legacy-root", type=Path,
+                        help="Use humanoid replica 3 symlog runs here and write the combined report here")
     parser.add_argument("--require-complete", action="store_true")
     args = parser.parse_args(argv)
+    destination = args.legacy_root or args.root
     try:
-        data = collect(args.root)
-        write_report(args.root, data)
+        data = collect(args.root, args.legacy_root)
+        write_report(destination, data)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     mismatches = sum(r["action_mismatches"] for r in data["summary"])
     print(f'{data["pairs"]}/{data["expected_pairs"]} pairs, {len(data["missing"])} pending files, '
-          f'{mismatches} first-action mismatches. See {args.root / "report/index.html"}')
+          f'{mismatches} first-action mismatches. See {destination / "report/index.html"}')
     return int(args.require_complete and not data["complete"])
 
 

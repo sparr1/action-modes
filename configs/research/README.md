@@ -291,3 +291,31 @@ or W&B logging occurs. Runtime includes action selection through CPU readback
 after one untimed warmup, excluding simulation. Compare times within a GPU
 model. The primary contrast is warm minus cold episode return, paired within
 each checkpoint before aggregation across the three training seeds.
+
+### Legacy Humanoid input diagnostic
+
+The three Humanoid seed 3 weights use an older Sequential encoder whose first
+learned layer has index 1. The preceding operation is absent from the state
+dictionary. [Upstream issue 23](https://github.com/nicklashansen/tdmpc2/issues/23)
+describes poor returns after remapping the Run checkpoint. On held-out real
+transitions, applying signed log(1 + |observation|) before the encoder reduced
+one-step latent prediction error for all three files. This preprocessing is
+inferred. The authors have not specified it in the checkpoint metadata.
+
+Keep the raw evaluation and record a separate sensitivity analysis with exactly
+the same input transform for both arms of each affected pair. Use a separate
+output directory with access to the same verified weights. The wrapper arguments
+after the source revision are `0 --legacy-symlog` for a full run. The only
+eligible pair indices are 5,12,19,26 for Walk, 32,39,46,53 for Stand, and
+62,69,76,83 for Run. The fourth positional argument is the smoke length.
+
+For the original raw campaign at `a360141011bbfb7f021fa207aecc1bc3f39614bc`,
+combine the 72 unaffected pairs with the 12 reruns using the following command.
+
+```bash
+"$PYTHON" slurm/tdmpc2_warmstart_report.py "$ROOT" --legacy-root "$SYMLOG_ROOT" --require-complete
+```
+
+The combined report goes in `$SYMLOG_ROOT/report`. It keeps the main report
+intact, records input transforms and source revisions, and leaves missing
+reruns pending. Do not pool the two analyses as independent samples.

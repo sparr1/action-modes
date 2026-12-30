@@ -15,5 +15,5 @@ cache=$(mktemp -d "/ltmp/tdmpc2-${SLURM_JOB_ID}.XXXXXXXX")
 trap 'rm -rf -- "$cache"' EXIT
 export TMPDIR="$cache" XDG_CACHE_HOME="$cache" MPLCONFIGDIR="$cache/mpl" CUDA_CACHE_PATH="$cache/cuda" HOME="$cache"
 echo "Start $(date -Is) $(hostname) $SLURM_JOB_ID task $SLURM_ARRAY_TASK_ID"
-srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.tdmpc2_warmstart "$root" "$SLURM_ARRAY_TASK_ID" --smoke-steps "$steps"
+srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.tdmpc2_warmstart "$root" "$SLURM_ARRAY_TASK_ID" --smoke-steps "$steps" "${@:5}"
 echo "Complete $(date -Is)"

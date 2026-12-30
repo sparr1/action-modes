@@ -72,3 +72,30 @@ def test_no_overwrite(tmp_path):
     with pytest.raises(FileExistsError):
         runner.publish(path, {"x": 10})
     assert json.loads(path.read_text()) == {"x": 5}
+
+
+def test_legacy_transform_applies_only_to_sequential_checkpoints():
+    legacy = []
+    for i, (task, replica, _) in enumerate(runner.PAIRS):
+        assert runner.release_transform(task, replica, False) == "raw"
+        if task.startswith("humanoid-") and replica == 3:
+            legacy.append(i)
+            assert runner.release_transform(task, replica, True) == "symlog"
+        else:
+            with pytest.raises(ValueError, match="sequential"):
+                runner.release_transform(task, replica, True)
+    assert legacy == [5, 12, 19, 26, 32, 39, 46, 53, 62, 69, 76, 83]
+
+
+@pytest.mark.parametrize("mode", ["warm", "cold"])
+def test_legacy_input_is_transformed_once_without_mutation(mode):
+    obs = np.array([-3., 0., 1.], np.float32)
+    seen = []
+    agent = SimpleNamespace(_prev_mean=torch.ones(3, 1),
+                            act=lambda x, **kw: seen.append(x) or x[:1])
+    runner.action(agent, obs, True, mode, "symlog")
+    runner.action(agent, obs, False, mode)
+    torch.testing.assert_close(seen[0], torch.tensor([-1., 0., 1.])
+                               * torch.tensor([4., 1., 2.]).log())
+    torch.testing.assert_close(seen[1], torch.tensor([-3., 0., 1.]))
+    assert agent._prev_mean.sum().item() == (3 if mode == "warm" else 0)

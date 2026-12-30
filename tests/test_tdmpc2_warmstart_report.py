@@ -70,3 +70,56 @@ def test_invalid_results_are_rejected(tmp_path, override, field):
     _result(tmp_path, mode="cold", **override)
     with pytest.raises(ValueError, match=field):
         report.collect(tmp_path)
+
+
+def test_legacy_overlay_uses_only_replacement_pairs(tmp_path):
+    rerun = tmp_path / "symlog"
+    rerun.mkdir()
+    for args in product(report.TASKS, report.REPLICAS, report.ITERATIONS, report.MODES):
+        _result(tmp_path, *args, commit=report.MAIN_COMMIT, release=report.RELEASE)
+    assert report.main([str(tmp_path), "--require-complete"]) == 0
+    original = (tmp_path / "report/summary.json").read_bytes()
+    _result(rerun)  # A stray file outside the three replacements must be ignored.
+    argv = [str(tmp_path), "--legacy-root", str(rerun), "--require-complete"]
+    assert report.main(argv) == 1
+    partial = json.loads((rerun / "report/summary.json").read_text())
+    assert partial["pairs"] == 72 and len(partial["missing"]) == 24
+    for task in ("humanoid-run", "humanoid-stand", "humanoid-walk"):
+        for budget, mode in product(report.ITERATIONS, report.MODES):
+            _result(rerun, task, 3, budget, mode, commit="e"*40, release=report.RELEASE,
+                    input_transform="symlog", returns=[755]*10)
+    assert report.main(argv) == 0
+    assert (tmp_path / "report/summary.json").read_bytes() == original
+    combined = json.loads((rerun / "report/summary.json").read_text())
+    assert combined["complete"] and combined["legacy_commit"] == "e"*40
+    changed = [r for r in combined["replicas"] if r["input_transform"] == "symlog"]
+    assert len(changed) == 12 and all(r["warm"] == r["cold"] == 755 for r in changed)
+    page = (rerun / "report/index.html").read_text()
+    assert "inferred symlog" in page and report.MAIN_COMMIT in page and "e"*40 in page
+
+
+@pytest.mark.parametrize("task,overrides,field", [
+    ("dog-run", dict(commit="e"*40), "commit"),
+    ("dog-run", dict(release="wrong"), "release"),
+    ("humanoid-run", dict(release="wrong"), "release"),
+    ("humanoid-run", dict(commit=report.MAIN_COMMIT), "legacy commit"),
+    ("humanoid-run", dict(commit="x"*40), "legacy commit"),
+    ("humanoid-run", dict(commit="f"*40), "legacy commit"),
+    ("humanoid-run", dict(input_transform="raw"), "input_transform"),
+])
+def test_legacy_overlay_rejects_inconsistent_sources(tmp_path, task, overrides, field):
+    rerun = tmp_path / "symlog"
+    rerun.mkdir()
+    legacy = dict(release=report.RELEASE, input_transform="symlog", commit="e"*40)
+    _result(rerun, "humanoid-stand", 3, **legacy)
+    if task == "dog-run":
+        _result(tmp_path, **{**dict(release=report.RELEASE, commit=report.MAIN_COMMIT), **overrides})
+    else:
+        _result(rerun, task, 3, **{**legacy, **overrides})
+    with pytest.raises(ValueError, match=field):
+        report.collect(tmp_path, rerun)
+
+
+def test_legacy_requires_separate_report(tmp_path):
+    with pytest.raises(ValueError, match="separate"):
+        report.collect(tmp_path, tmp_path)
