@@ -26,6 +26,26 @@ export TORCHINDUCTOR_CACHE_DIR="$cache/inductor" TRITON_CACHE_DIR="$cache/triton
 export CUDA_CACHE_PATH="$cache/cuda" TORCH_EXTENSIONS_DIR="$cache/extensions"
 export XDG_CACHE_HOME="$cache/xdg" WANDB_DIR="$cache/wandb" HOME="$cache"
 echo "Start $(date -Is) $(hostname) job $SLURM_JOB_ID cell $index $cluster $backend"
+if [[ "$backend" == prefix ]]; then
+    if [[ "$smoke" == tests ]]; then
+        srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m pytest -q -p no:cacheprovider tests/test_transfer_prefix.py tests/test_transfer_score.py tests/test_q10_matched.py
+    else
+        args=()
+        if [[ "$smoke" == 0 ]]; then
+            exec 9>"$root/logs/prefix-$index.lock"
+            flock -n 9
+            if [[ -f "$root/prefix/group-$index.json" ]]; then
+                echo "Already completed"
+                exit 0
+            fi
+        else
+            args+=(--smoke)
+        fi
+        srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_matched "$root" "$index" "$cluster" "${args[@]}"
+    fi
+    echo "Finish $(date -Is)"
+    exit 0
+fi
 if [[ "$smoke" == 0 ]]; then
     exec 9>"$root/logs/cell-$index.lock"
     flock -n 9
