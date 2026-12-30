@@ -112,6 +112,10 @@ class WholeInnerGraph:
         engine._initial_inner_alpha = lambda: self.alpha_input
         self.actor_loss_scale_input = None
         if engine._sac_actor_loss_scale_enabled:
+            if not engine.cfg.compile:
+                # The eager normalization kernel cannot copy a Python list
+                # onto the GPU during capture. Keep its levels device-resident.
+                engine._graph_scale_levels = root.new_tensor([5., 95.])
             self.actor_loss_scale_input = engine._critic_owner.actor_loss_scale.detach().clone()
             # The live engine selects the inherited/carried initial value before
             # every call. Capture must not close over the worker's warmup carry.
@@ -220,13 +224,18 @@ _TRAINING_PROTOCOL = "isolated_cuda_graph_with_native_diagnostics_v1"
 
 def validate_training_graph(engine, *, frozen_mean_evaluation=False):
     """Validate fresh K1 graphs, with saved mean execution allowed for evaluation."""
+    _validate_controller_graph(engine, frozen_mean_evaluation=frozen_mean_evaluation, compiled=True)
+
+
+def _validate_controller_graph(engine, *, frozen_mean_evaluation, compiled):
+    """Share workload checks with the explicit eager transfer evaluation control."""
     validate_graph_workload(engine)
     for key, expected in {
         "obs": "state", "inner_solve_interval": 1,
         "inner_execution_policy_source": "primary",
         "aux_return_mode": "off", "outer_critic_target": "reward_only",
         "inner_sac_critic_target": "reward_only",
-        "compile": True, "compile_strict": True,
+        "compile": compiled, "compile_strict": compiled,
     }.items():
         if getattr(engine.cfg, key, expected) != expected:
             raise ValueError(f"Training CUDA graph requires {key}={expected!r}.")

@@ -429,3 +429,42 @@ with replacement. The actor continues to draw 256 rows with replacement
 in all six settings. Controller random draws can diverge across variants.
 Check episode start hashes before pairing returns. Compare decision times
 on the same GPU model and exclude compilation and simulator time.
+
+## Deterministic actor and critic transfer at decision time
+
+Run `python -m slurm.q10_transfer ROOT INDEX CLUSTER` using the locked GPU environment,
+with W&B disabled, through [the Slurm wrapper](../../slurm/q10_transfer.sbatch).
+ROOT/checkpoints contains each model and its adjacent metadata file. The [input
+manifest](checkpoints/q10_transfer.json) pins all six pairs. The [base
+matrix](ambi_q10_transfer.json) defines the fresh solve. Only the dedicated
+driver implements the cross-decision intervention.
+
+Indices 0–215 enumerate the Cartesian product, last axis varying fastest, of
+Humanoid Walk at 300k and Run at 1M, seeds 55–57, J = 1/2/4/8, actor retention
+0/0.5/1 and critic retention 0/0.5/1. All evaluations are new. Start each
+episode from the frozen prior. Thereafter interpolate each learned parameter
+between the prior and the previous adapted network, giving the latter weight
+rho. Copy the new online critic to its target. Optimizers, replay and
+temperature reset at each decision. Keep Q10 mean actor and minimum target
+reductions, H3/N128/C16/A4/B256, mean action execution, and the frozen outer
+state. One graph RNG and environment stream start at 55 per evaluation and
+advance across 10 consecutive 500-decision episodes.
+
+Use the same execution backend for a matched comparison. Both compiled and
+explicit eager modes capture the solve in a CUDA graph. Eager mode avoids
+Inductor on older hardware. Keep device and backend labels with latency.
+Measure the action call separately from simulation, compilation and probes.
+Short checks use the optional fifth wrapper argument (e.g. 16 decisions
+per episode for two episodes), and outputs stay separate from results.
+The sixth argument selects compiled or eager.
+
+At decisions 0, 1, every 25 and 499 in each episode, compare the prior, actual
+pre-update initialization and final networks using one independent imagined
+batch at the visited observation. Diagnostics use the saved pre-update snapshot.
+Critic errors use common frozen-prior model returns. Actor gradients use Q
+without entropy and compare to a differentiable model return and to the
+post-solve critic at the same actor. See [the probes](../../RL/tdmpc2_core/transfer_probes.py)
+for target and cosine validity details. Compare real returns at fixed J, and
+against fresh J8, paired by task, training seed and episode. Later visited
+observations can differ. Agreement with the model alone cannot establish
+real performance or convergence of the optimization objective.

@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Base inner solves for the paired Q10 deterministic transfer study. Use slurm.q10_transfer for the transfer grid and diagnostics.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": true,
+    "compile_strict": true,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 8,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120
+  },
+  "evaluation": {
+    "controller_seed": 55,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 55,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/j1",
+      "ablation/j2",
+      "ablation/j4",
+      "ablation/j8"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "j8",
+      "variants": {
+        "j1": {
+          "description": "1 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 1
+          }
+        },
+        "j2": {
+          "description": "2 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 2
+          }
+        },
+        "j4": {
+          "description": "4 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 4
+          }
+        },
+        "j8": {
+          "description": "8 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 8
+          }
+        }
+      }
+    }
+  }
+}
