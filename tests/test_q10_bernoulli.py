@@ -9,7 +9,7 @@ from slurm.q10_transfer import load_preset_matrix
 
 def test_walk_design_and_common_random_numbers():
     rows = [study.cell(i) for i in range(24)]
-    for ix in (-1, True, 24, 4.5):
+    for ix in (-1, True, 87, 4.5):
         with pytest.raises(ValueError):
             study.cell(ix)
     assert {r["task"] for r in rows} == {"humanoid-walk"}
@@ -59,3 +59,20 @@ def test_mask_audit_rejects_wrong_weights_and_rng():
         initial.weight.add_(1.)
     with pytest.raises(RuntimeError, match="mask mismatch"):
         study.verify_mask(*args, rng.get_state())
+
+
+def test_budget_extension_preserves_original_ids_and_only_varies_rounds():
+    assert len(study.GRID) == len(set(study.GRID)) == 87
+    matrix = load_preset_matrix(study.MATRIX)
+    variants = matrix["comparisons"]["ablation"]["variants"]
+    assert set(variants) == {"j1", "j2", "j3", "j4", "j8"}
+    for j in (1, 2, 3, 4, 8):
+        assert variants[f"j{j}"]["alg_params"] == {"inner_rounds": j}
+    for group, seed in enumerate((55, 56, 57)):
+        assert study.cell(8 * group + 3)["J"] == 3
+        for block, j in enumerate((1, 4, 8)):
+            for arm, original in enumerate((0, 1, 2, 4, 5, 6, 7)):
+                base = study.cell(8 * group + original)
+                assert base["training_seed"] == seed and base["J"] == 2
+                ix = 24 + 21 * block + 7 * group + arm
+                assert study.cell(ix) == dict(base, index=ix, J=j)

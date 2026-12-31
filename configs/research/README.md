@@ -468,3 +468,25 @@ for target and cosine validity details. Compare real returns at fixed J, and
 against fresh J8, paired by task, training seed and episode. Later visited
 observations can differ. Agreement with the model alone cannot establish
 real performance or convergence of the optimization objective.
+
+### Critic-only Bernoulli transfer across refinement budgets
+
+Use `--bernoulli-study --backend eager` with the same evaluator, or pass
+`bernoulli` as the sixth wrapper argument. This [Walk matrix](ambi_q10_bernoulli.json)
+uses the three frozen 300k checkpoints and initializes both evaluation streams
+once at 155. Each decision starts with a fresh actor. After the first solve of
+an episode, the critic either starts fresh, blends every parameter with the
+prior, or independently retains each scalar with probability p. The mask runs
+before CUDA graph replay using a private generator seeded at 810000 plus the
+training seed. The graph's internal Bernoulli option stays zero.
+
+The [cell map](../../slurm/q10_bernoulli.py) reserves indices 0–23 for the
+original J2 and fresh J3 controls. Indices 24–44, 45–65 and 66–86 add J1, J4
+and J8 respectively. Within each new block, training seeds 55, 56 and 57 each
+have seven consecutive cells. The first is fresh, followed by blend and mask
+pairs in order of 50%, 25% and 75% retention. Preserve the same device model
+within a checkpoint and budget. Check first actions and planner RNG states
+within these groups. Compare return gains against the fresh solve at the same
+budget and at twice the budget where available. Compare latency only on
+matching hardware. Report paired differences between ten-episode means, with
+sample standard deviations across the three training seeds.

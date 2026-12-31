@@ -49,6 +49,24 @@
           "alg_params": {
             "inner_rounds": 3
           }
+        },
+        "j1": {
+          "description": "1 round of inner refinement",
+          "alg_params": {
+            "inner_rounds": 1
+          }
+        },
+        "j4": {
+          "description": "4 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 4
+          }
+        },
+        "j8": {
+          "description": "8 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 8
+          }
         }
       }
     }

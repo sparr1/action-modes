@@ -2,7 +2,7 @@
 
 The actor is always fresh. For each training seed the three Bernoulli arms
 threshold the same independent uniforms at the three retention probabilities.
-Use a fresh evaluation stream shared across all arms, including both baselines.
+Keep the original J2 and fresh J3 indices stable when adding budgets.
 """
 import math
 from pathlib import Path
@@ -28,12 +28,21 @@ ARMS = (
 )
 
 
+# Preserve the original 24 file identities. Each extra budget adds three
+# checkpoint groups with exactly the same seven methods as J2.
+EXTRA_BUDGETS = (1, 4, 8)
+GRID = tuple((seed, *arm) for seed in TRAINING_SEEDS for arm in ARMS) + tuple(
+    (seed, j, method, p)
+    for j in EXTRA_BUDGETS
+    for seed in TRAINING_SEEDS
+    for original_j, method, p in ARMS if original_j == 2
+)
+
+
 def cell(index):
-    if type(index) is not int or not 0 <= index < len(TRAINING_SEEDS) * len(ARMS):
+    if type(index) is not int or not 0 <= index < len(GRID):
         raise ValueError("Invalid Bernoulli study cell")
-    group, arm = divmod(index, len(ARMS))
-    j, method, p = ARMS[arm]
-    seed = TRAINING_SEEDS[group]
+    seed, j, method, p = GRID[index]
     return dict(index=index, task="humanoid-walk", training_seed=seed,
                 checkpoint_step=300000, J=j, method=method, actor_rho=0.,
                 critic_rho=p, mask_seed=810000+seed if method == "bernoulli" else None)
