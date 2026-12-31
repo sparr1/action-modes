@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "base_alg_config": "checkpoint",
+  "description": "Q10 Walk critic-only study. Use slurm.q10_transfer --bernoulli-study with the eager backend. Scalar masks are applied by the controller before graph replay.",
+  "shared_alg_params": {
+    "wandb": false,
+    "wandb_mode": "disabled",
+    "compile": false,
+    "compile_strict": false,
+    "critic_ensemble_backend": "vmap",
+    "inner_cuda_graph": true,
+    "inner_diagnostic_rollouts": 0,
+    "inner_actor_writeback_coef": 0.0,
+    "inner_critic_writeback_coef": 0.0,
+    "inner_rounds": 2,
+    "inner_rollout_horizon": 3,
+    "inner_rollouts_per_round": 128,
+    "inner_critic_updates_per_round": 16,
+    "inner_actor_updates_per_round": 4,
+    "inner_replay_capacity": 5120,
+    "inner_critic_bernoulli_p": 0.0
+  },
+  "evaluation": {
+    "controller_seed": 155,
+    "max_steps": 500,
+    "execution_action": "mean",
+    "execution_backend": "frozen_mean_cuda_graph_v1",
+    "recording": "returns",
+    "episode_sampling": "consecutive",
+    "environment_seed": 155,
+    "num_episodes": 10,
+    "default_presets": [
+      "ablation/j2",
+      "ablation/j3"
+    ]
+  },
+  "comparisons": {
+    "ablation": {
+      "reference": "j2",
+      "variants": {
+        "j2": {
+          "description": "2 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 2
+          }
+        },
+        "j3": {
+          "description": "3 rounds of inner refinement",
+          "alg_params": {
+            "inner_rounds": 3
+          }
+        }
+      }
+    }
+  }
+}

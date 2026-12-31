@@ -41,7 +41,7 @@ def cell(index):
                 J=rounds, actor_rho=actor, critic_rho=critic)
 
 
-def prepare(root, row):
+def prepare(root, row, *, matrix_path=MATRIX):
     task, seed, step = row['task'], row['training_seed'], row['checkpoint_step']
     source, = [x for x in json.loads((MATRIX.parent / "checkpoints/q10_transfer.json").read_text())["checkpoints"]
                if (x['task'], x['training_seed'], x['checkpoint_step']) == (task, seed, step)]
@@ -50,8 +50,8 @@ def prepare(root, row):
     ctx = validate_dmc_posttanh_checkpoint(
         checkpoint, source["checkpoint_sha256"], source["metadata_sha256"],
         task=task, training_seed=seed, step=step, q10=True)
-    matrix = load_preset_matrix(MATRIX)
-    resolved = resolve_preset(MATRIX, f"ablation/j{row['J']}", matrix=matrix, checkpoint_context=ctx)
+    matrix = load_preset_matrix(matrix_path)
+    resolved = resolve_preset(matrix_path, f"ablation/j{row['J']}", matrix=matrix, checkpoint_context=ctx)
     params = resolved['algorithm_config']['alg_params']
     checks = {**Q10_CRITIC_PROFILE, "inner_batch_size": 256, "inner_rounds": row['J'],
               "inner_critic_updates_per_round": 16, "inner_actor_updates_per_round": 4,
@@ -60,10 +60,12 @@ def prepare(root, row):
               "inner_actor_writeback_coef": 0., "inner_critic_writeback_coef": 0.,
               "critic_ensemble_backend": "vmap", "compile": True, "compile_strict": True,
               "inner_cuda_graph": True, "wandb": False, "wandb_mode": "disabled"}
+    if matrix_path == MATRIX.with_name("ambi_q10_bernoulli.json"):
+        checks.update(compile=False, compile_strict=False, inner_critic_bernoulli_p=0.)
     for key, value in checks.items():
         if params.get(key) != value:
             raise ValueError(f"{key} mismatch in transfer preset")
-    row.update(source, protocol=PROTOCOL, matrix_sha256=hashlib.sha256(MATRIX.read_bytes()).hexdigest())
+    row.update(source, protocol=PROTOCOL, matrix_sha256=hashlib.sha256(matrix_path.read_bytes()).hexdigest())
     return checkpoint, resolved, checks
 
 
@@ -95,9 +97,16 @@ def verify_mix(snapshot, previous, worker, rhos):
                 raise RuntimeError(f"Transfer mismatch in {name}, retention {rho}")
 
 
-def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
+def evaluate(root, index, cluster, smoke_steps=0, backend='compiled', *, bernoulli_study=False):
     started = time.perf_counter()
-    row = cell(index)
+    if bernoulli_study:
+        from slurm import q10_bernoulli as study
+        if backend != 'eager':
+            raise ValueError('The Bernoulli study requires eager CUDA graph replay')
+        row, matrix_path, eval_seed = study.cell(index), study.MATRIX, study.SEED
+    else:
+        row, matrix_path, eval_seed = cell(index), MATRIX, SEED
+    masked = row.get("method") == "bernoulli"
     job = os.environ['SLURM_JOB_ID']
     path = root / (f"smoke/{job}" if smoke_steps else "results") / f"cell-{index:03d}.json"
     if path.exists():
@@ -106,7 +115,12 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
         raise ValueError("Invalid short check")
     commit = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
     print('Starting',row,cluster,job,commit,torch.cuda.get_device_name(),flush=True)
-    checkpoint, resolved, checks = prepare(root, row)
+    checkpoint, resolved, checks = prepare(root, row, matrix_path=matrix_path)
+    if bernoulli_study:
+        row.update(protocol=study.PROTOCOL)
+        for key in ("controller_seed", "environment_seed"):
+            if resolved["evaluation"][key] != eval_seed:
+                raise ValueError(f"Bernoulli study {key} mismatch")
     params = resolved['algorithm_config']['alg_params']
     eager = backend == 'eager'
     if eager:
@@ -116,19 +130,24 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
     env = _make_env(resolved)
     controller = model = None
     try:
-        model, _ = _initialize_frozen_model(resolved, env, checkpoint, SEED, device='cuda')
+        model, _ = _initialize_frozen_model(resolved, env, checkpoint, eval_seed, device='cuda')
         for key, value in checks.items():
             if getattr(model.cfg, key, params[key]) != value:
                 raise ValueError(f"Runtime mismatch for {key}")
         before = _outer_state_digest(model)
-        _seed_spaces(env, SEED)
-        obs, _ = env.reset(seed=SEED)
-        model._set_seed(SEED)
-        model.agent.inner_engine.reset_for_evaluation(SEED, reuse_action_pool=True)
+        _seed_spaces(env, eval_seed)
+        obs, _ = env.reset(seed=eval_seed)
+        model._set_seed(eval_seed)
+        model.agent.inner_engine.reset_for_evaluation(eval_seed, reuse_action_pool=True)
         probe = TransferProbes(model)
         rhos = (row['actor_rho'], row['critic_rho'])
-        controller = TransferGraphController(model, obs, SEED, *rhos, eager_graph=eager)
-        controller.reset_episode(SEED)
+        if masked:
+            controller = study.BernoulliController(
+                model, obs, eval_seed, row["critic_rho"], row["mask_seed"])
+        else:
+            controller = TransferGraphController(model, obs, eval_seed, *rhos, eager_graph=eager)
+        rng_ends = []
+        controller.reset_episode(eval_seed)
         runner = controller.runner
         count, length = (2, smoke_steps) if smoke_steps else (10, 500)
         setup = time.perf_counter() - started
@@ -143,6 +162,8 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
             score = 0.
             old = None
             for t in range(length):
+                if masked and t == 1:
+                    mask_state = controller.mask_rng_state().clone()
                 tic = time.perf_counter()
                 a, _ = model.predict(obs, deterministic=True, episode_start=t == 0, collect_diagnostics=False)
                 costs.append(time.perf_counter()-tic)
@@ -161,7 +182,11 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
                     tic = time.perf_counter()
                     snapshot = controller.snapshot()
                     if t in (0,1):
-                        verify_mix(snapshot, old, runner.engine, expected)
+                        if masked and t == 1:
+                            study.verify_mask(snapshot, old, runner.engine, expected[1],
+                                              mask_state, controller.mask_rng_state())
+                        else:
+                            verify_mix(snapshot, old, runner.engine, expected)
                         if t==0:
                             old = tuple({n:p.detach().clone() for n,p in m.named_parameters()}
                                         for m in snapshot[2:])
@@ -181,13 +206,19 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled'):
             if not math.isfinite(score):
                 raise RuntimeError("Invalid return")
             returns.append(score)
+            if bernoulli_study:
+                rng_ends.append(digest(runner.rng_state.cpu().numpy()))
             print(f'Episode {episode+1} return {score:.4f}, decision {1000*np.mean(costs):.3f} ms, '
                   f'elapsed {time.perf_counter()-started:.2f}s',flush=True)
         if before != _outer_state_digest(model) or runner.calls != count*length:
             raise RuntimeError("Outer state mutation or unexpected number of solves")
+        if bernoulli_study:
+            row.update(graph_rng_sha256=rng_ends,
+                       retention_history=controller.retention_history() if masked else [])
+            study.validate_history(row, count, length)
         row.update(backend=backend, cluster=cluster, job=job, gpu=torch.cuda.get_device_name(), commit=commit,
                    torch_version=str(torch.__version__), config=_jsonable(vars(model.cfg)),
-                   seed=SEED, smoke_steps=smoke_steps, frozen=True, outer_sha256=before,
+                   seed=eval_seed, smoke_steps=smoke_steps, frozen=True, outer_sha256=before,
                    setup_s=setup, workload=work, graph_calls=runner.calls, returns=returns,
                    lengths=[length]*count, initial_obs_sha256=starts, first_action_sha256=first,
                    decision_ms=1000*float(np.mean(costs)), control_seconds_per_episode=[
@@ -210,10 +241,12 @@ if __name__ == '__main__':
     parser.add_argument("cluster", choices=('hydra','oscar'))
     parser.add_argument("--smoke-steps", type=int, default=0)
     parser.add_argument("--backend", choices=('compiled', 'eager'), default='compiled')
+    parser.add_argument("--bernoulli-study", action="store_true")
     args = parser.parse_args()
     if os.environ.get("WANDB_MODE") != "disabled":
         raise RuntimeError("WANDB_MODE must be disabled")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
-    evaluate(args.root, args.index, args.cluster, args.smoke_steps, args.backend)
+    evaluate(args.root, args.index, args.cluster, args.smoke_steps, args.backend,
+             bernoulli_study=args.bernoulli_study)
