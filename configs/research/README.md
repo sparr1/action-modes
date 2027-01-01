@@ -490,3 +490,31 @@ within these groups. Compare return gains against the fresh solve at the same
 budget and at twice the budget where available. Compare latency only on
 matching hardware. Report paired differences between ten-episode means, with
 sample standard deviations across the three training seeds.
+
+### Deterministic critic interpolation and held-out evaluation
+
+The [grid definition](../../slurm/q10_critic_grid.py) uses the [same frozen
+Walk settings](ambi_q10_bernoulli.json) and the eager CUDA graph backend.
+Pass `--critic-grid --backend eager` to the transfer evaluator or `critic-grid`
+as the sixth argument of the Slurm wrapper. The actor starts fresh and the
+critic takes a fraction ρ of the previous solve, resetting at episode starts.
+Use one GPU model per training checkpoint across all budgets and both streams.
+
+- Indices 0–53 use environment and planner seed 155. Iterate over J = 2 and
+  4, training seeds 55–57, then ρ = 0 to 1 by eighths. Indices 69–71 supply
+  fresh J8 references. For the existing Q10 budget sweep at commit 829b5d5,
+  the `REUSED` map identifies matching J4 and J8 results to link into the
+  new results directory. J2 requires matched hardware.
+- For each positive coefficient, average the difference in ten-episode means
+  versus fresh across all six checkpoint and budget pairs. Choose the highest
+  average, breaking exact ties toward the smaller coefficient. Only screen
+  results 0–53 enter selection. Selection verifies provenance, workload,
+  hardware, controller streams and first actions before using a score.
+- On fresh environment and planner seed 255, indices 54–62 are the fresh
+  controls in J = 2, 4, 8 order with training seed varying fastest. Indices
+  63–68 evaluate the selected coefficient at J = 2, 4 in that order, again
+  with seed varying fastest. Launch these six jobs with a successful Slurm
+  dependency on all newly computed screen cells. Each records the selection
+  scores. Report paired differences versus fresh at J and 2J separately for
+  each stream. Use the sample standard deviation over three training seeds.
+  This tests new evaluation randomness on the same trained checkpoints.

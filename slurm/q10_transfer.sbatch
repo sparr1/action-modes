@@ -54,7 +54,13 @@ if [[ "$smoke" == 0 ]]; then
         exit 0
     fi
 fi
-if [[ "$backend" == bernoulli ]]; then
+if [[ "$backend" == critic-grid ]]; then
+    if [[ "$smoke" == tests ]]; then
+        srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m pytest -q -p no:cacheprovider tests/test_q10_critic_grid.py tests/test_transfer_graph.py tests/test_q10_transfer.py tests/test_transfer_probes.py
+    else
+        srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_transfer "$root" "$index" "$cluster" --smoke-steps "$smoke" --backend eager --critic-grid
+    fi
+elif [[ "$backend" == bernoulli ]]; then
     if [[ "$smoke" == tests ]]; then
         srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m pytest -q -p no:cacheprovider tests/test_bernoulli_graph.py tests/test_q10_bernoulli.py tests/test_transfer_probes.py
     else

@@ -97,9 +97,18 @@ def verify_mix(snapshot, previous, worker, rhos):
                 raise RuntimeError(f"Transfer mismatch in {name}, retention {rho}")
 
 
-def evaluate(root, index, cluster, smoke_steps=0, backend='compiled', *, bernoulli_study=False):
+def evaluate(root, index, cluster, smoke_steps=0, backend='compiled', *, bernoulli_study=False,
+             critic_grid=False):
     started = time.perf_counter()
-    if bernoulli_study:
+    commit = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+    paired_study = bernoulli_study or critic_grid
+    if critic_grid:
+        from slurm import q10_critic_grid as study
+        if bernoulli_study or backend != "eager":
+            raise ValueError("Critic grid requires a dedicated eager evaluation")
+        row = study.resolve(root, index, commit)
+        matrix_path, eval_seed = study.MATRIX, row["seed"]
+    elif bernoulli_study:
         from slurm import q10_bernoulli as study
         if backend != 'eager':
             raise ValueError('The Bernoulli study requires eager CUDA graph replay')
@@ -113,14 +122,16 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled', *, bernoul
         raise FileExistsError(path)
     if smoke_steps and not 2 <= smoke_steps < 500:
         raise ValueError("Invalid short check")
-    commit = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
     print('Starting',row,cluster,job,commit,torch.cuda.get_device_name(),flush=True)
     checkpoint, resolved, checks = prepare(root, row, matrix_path=matrix_path)
-    if bernoulli_study:
+    if critic_grid:
+        # Preset seed overrides apply to the environment and the controller together.
+        resolved["evaluation"].update(controller_seed=eval_seed, environment_seed=eval_seed)
+    if paired_study:
         row.update(protocol=study.PROTOCOL)
         for key in ("controller_seed", "environment_seed"):
             if resolved["evaluation"][key] != eval_seed:
-                raise ValueError(f"Bernoulli study {key} mismatch")
+                raise ValueError(f"Paired study {key} mismatch")
     params = resolved['algorithm_config']['alg_params']
     eager = backend == 'eager'
     if eager:
@@ -206,16 +217,17 @@ def evaluate(root, index, cluster, smoke_steps=0, backend='compiled', *, bernoul
             if not math.isfinite(score):
                 raise RuntimeError("Invalid return")
             returns.append(score)
-            if bernoulli_study:
+            if paired_study:
                 rng_ends.append(digest(runner.rng_state.cpu().numpy()))
             print(f'Episode {episode+1} return {score:.4f}, decision {1000*np.mean(costs):.3f} ms, '
                   f'elapsed {time.perf_counter()-started:.2f}s',flush=True)
         if before != _outer_state_digest(model) or runner.calls != count*length:
             raise RuntimeError("Outer state mutation or unexpected number of solves")
-        if bernoulli_study:
+        if paired_study:
             row.update(graph_rng_sha256=rng_ends,
                        retention_history=controller.retention_history() if masked else [])
-            study.validate_history(row, count, length)
+            if bernoulli_study:
+                study.validate_history(row, count, length)
         row.update(backend=backend, cluster=cluster, job=job, gpu=torch.cuda.get_device_name(), commit=commit,
                    torch_version=str(torch.__version__), config=_jsonable(vars(model.cfg)),
                    seed=eval_seed, smoke_steps=smoke_steps, frozen=True, outer_sha256=before,
@@ -241,7 +253,9 @@ if __name__ == '__main__':
     parser.add_argument("cluster", choices=('hydra','oscar'))
     parser.add_argument("--smoke-steps", type=int, default=0)
     parser.add_argument("--backend", choices=('compiled', 'eager'), default='compiled')
-    parser.add_argument("--bernoulli-study", action="store_true")
+    study_group = parser.add_mutually_exclusive_group()
+    study_group.add_argument("--bernoulli-study", action="store_true")
+    study_group.add_argument("--critic-grid", action="store_true")
     args = parser.parse_args()
     if os.environ.get("WANDB_MODE") != "disabled":
         raise RuntimeError("WANDB_MODE must be disabled")
@@ -249,4 +263,4 @@ if __name__ == '__main__':
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
     evaluate(args.root, args.index, args.cluster, args.smoke_steps, args.backend,
-             bernoulli_study=args.bernoulli_study)
+             bernoulli_study=args.bernoulli_study, critic_grid=args.critic_grid)
