@@ -1,0 +1,25 @@
+{
+  "checkpoints": [
+    {
+      "task": "humanoid-walk",
+      "training_seed": 55,
+      "checkpoint_step": 300000,
+      "checkpoint_sha256": "5391994901116d3c22b7be2d88ddf8ef87398e02b36b5dd1ebf73847afc6e102",
+      "metadata_sha256": "358ba7b722237bed27b024a78bd20f6a417002a0b70557301b1e05cc94c7b2f3"
+    },
+    {
+      "task": "humanoid-walk",
+      "training_seed": 56,
+      "checkpoint_step": 300000,
+      "checkpoint_sha256": "87ce1c4531111b98ad1633d73029f8d74e057f67b4656efefdb95ffeea9226e4",
+      "metadata_sha256": "4400cb23d5c19698db560d305172d257b476bbe824d51eb7ae791fd9bfebe874"
+    },
+    {
+      "task": "humanoid-walk",
+      "training_seed": 57,
+      "checkpoint_step": 300000,
+      "checkpoint_sha256": "dd2c9f928caf49785111e735cdd73d1d438548360ce179dc1e46b8c4b23593d6",
+      "metadata_sha256": "40d571d86879ca8ada27c0895e22684486ec85b3e8fbce97659fbc3d2540de5e"
+    }
+  ]
+}

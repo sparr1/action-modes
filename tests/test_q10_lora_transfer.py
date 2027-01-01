@@ -1,0 +1,72 @@
+"""Protocol and independent warm-start checks for the frozen Walk LoRA comparison."""
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from slurm import q10_lora_transfer as q
+from tests.test_lora_critic_execution import _worker
+from tests.test_lora_transfer_graph import _cpu_controller, _solve
+
+
+def test_factorial_and_fresh_controls():
+    rows = [q.cell(i) for i in range(len(q.GRID))]
+    assert len(set(q.GRID)) == len(rows) == 27
+    for i in [-1, True, 27, 0.0]:
+        with pytest.raises(ValueError):
+            q.cell(i)
+    for seed in (55, 56, 57):
+        for j in (2, 4, 8):
+            arms = [r for r in rows if r['J'] == j and r['training_seed'] == seed]
+            assert [(r['method'], r['adapter_rho'], r['auxiliary_rho']) for r in arms] == [
+                ('fresh', 0., 0.), ('adapters', .5, 0.), ('auxiliary', 0., .5), ('full', .5, .5)
+            ][:1 if j == 8 else 4]
+            assert all(r['actor_rho'] == 0 and r['rank'] == 32 and
+                       r['task'] == 'humanoid-walk' and r['checkpoint_step'] == 300_000 for r in arms)
+
+
+def test_recipe_and_dose():
+    cfg = q.load_preset_matrix(q.MATRIX)
+    assert cfg['evaluation']['environment_seed'] == cfg['evaluation']['controller_seed'] == q.SEED == 255
+    assert cfg['evaluation']['episode_sampling'] == 'consecutive'
+    assert cfg['evaluation']['num_episodes'] == 10 and cfg['evaluation']['max_steps'] == 500
+    assert len(set(q.PROBE_STEPS)) == 22 and {0, 1, 499} <= set(q.PROBE_STEPS)
+    for j in [2, 4, 8]:
+        params = dict(cfg['shared_alg_params'])
+        params.update(cfg['comparisons']['ablation']['variants'][f'j{j}']['alg_params'])
+        assert params['inner_critic_lora_rank'] == 32 and params['inner_critic_execution'] == 'packed'
+        assert not params['wandb'] and params['wandb_mode'] == 'disabled'
+        work = q.workload(params)
+        assert work['inner_critic_optimizer_steps'] == work['inner_critic_target_updates'] == 16*j
+        assert work['inner_actor_optimizer_steps'] == 4*j
+        assert work['inner_model_steps'] == 384*j
+        assert work['inner_replay_draws'] == 5120*j
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_audit_accepts_real_transfer_and_rejects_corruption(index):
+    row = q.cell(index)
+    ctrl = _cpu_controller(_worker("packed"), row["method"], .5)
+    worker = ctrl.runner.engine
+    root = torch.randn(1, worker.cfg.latent_dim)
+    _solve(ctrl, root)
+    first = ctrl.raw_snapshot()
+    q.verify_mix(first, None, worker, (0., 0.))
+    donor = {k: v.detach().clone() for k, v in first[3].named_parameters()}
+    _solve(ctrl, root)
+    second = ctrl.raw_snapshot()
+    rhos = (row["adapter_rho"], row["auxiliary_rho"])
+    q.verify_mix(second, donor, worker, rhos)
+    next(p for n, p in second[1].named_parameters() if n.endswith('.lora_B')).add_(1.)
+    with pytest.raises(RuntimeError, match="LoRA transfer mismatch"):
+        q.verify_mix(second, donor, worker, rhos)
+
+
+def test_result_cannot_be_replaced(tmp_path):
+    p = tmp_path / 'results' / 'cell-003.json'
+    q.publish(p, q.cell(3))
+    with pytest.raises(FileExistsError):
+        q.publish(p, q.cell(1))
+    assert json.loads(p.read_text()) == q.cell(3)
+    assert q.digest(np.zeros((2, 2))) != q.digest(np.zeros(4))

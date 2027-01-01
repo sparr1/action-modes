@@ -430,3 +430,45 @@ updates, 32 actor updates and 40,960 replay draws per decision. Compare
 returns over the ten consecutive episodes. The historical dense control
 used standard execution, so its timing also reflects a different execution
 path.
+
+### Rank-32 LoRA transfer between real decisions
+
+The [Walk transfer preset](ambi_q10_lora_transfer.json) and
+[checkpoint hashes](checkpoints/q10_lora_walk.json) define a frozen Q10
+experiment at 300k training decisions. The controller in
+`RL/tdmpc2_core/lora_transfer_graph.py` reuses the previous **online**
+critic within an episode. The actor starts from the prior at every decision.
+Optimizer states, replay, temperature and Q normalization reset each time.
+The dense target starts from the resulting effective online weights.
+
+| Method | Input and hidden adapters | Biases, LayerNorm, output weights and output biases |
+| --- | --- | --- |
+| fresh | Draw A and zero B | Restore prior |
+| adapters | Keep A and halve B | Restore prior |
+| auxiliary | Draw A and zero B | Average previous and prior |
+| full | Keep A and halve B | Average previous and prior |
+
+The base input and hidden weight matrices remain frozen. Scaling only B
+carries half the previous product BA. All four methods draw the same fresh
+initializers before any transfer and begin every episode with fresh weights.
+The first real action and the graph RNG state at each episode boundary
+must agree within checkpoint and budget on the same GPU model.
+
+Run `python -B -m slurm.q10_lora_transfer ROOT INDEX` in a scheduled
+Oscar GPU job with W&B disabled and the locked DMControl environment.
+The launcher `slurm/q10_lora_transfer.sbatch` takes ROOT, Python path,
+commit and optional smoke length. Stage checkpoint files and metadata in
+`ROOT/checkpoints/`. Each task writes a unique result under `ROOT/results/`.
+Indices 0–11 cover two rounds and 12–23 cover four rounds, with training
+seeds 55, 56 and 57 in that order and the four methods in table order
+within each seed. Indices 24–26 are fresh eight-round controls.
+
+Each cell advances one environment and controller stream from 255 across
+ten 500-decision episodes. Report mean return differences paired within
+training seed and their sample standard deviation. Compare against fresh at
+the same and twice the budget. Report adapter-only minus full transfer to
+measure the extra contribution of the dense parameters. Probes compare
+critic error and actor-gradient direction with frozen model predictions
+at decisions 0, 1, every 25 through 475, and 499. They use separate random
+draws and are excluded from action latency. Only decision 1 compares
+transfer at an identical state across methods by design.
