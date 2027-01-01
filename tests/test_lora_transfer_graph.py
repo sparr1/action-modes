@@ -8,10 +8,11 @@ import pytest
 import torch
 
 from RL.tdmpc2_core.common.lora import dense_lora_rl_critic
-from RL.tdmpc2_core.frozen_graph import FrozenGraphController
+from RL.tdmpc2_core.frozen_graph import MeanActionGraph
 from RL.tdmpc2_core.lora_transfer_graph import (
     MODES, LoRATransferGraphController, _LoRATransferWorker, _coefficients,
 )
+from RL.tdmpc2_core.whole_inner_graph import validate_training_graph
 from tests.test_inner_entropy_graph import assert_tree_close, inner_snapshot, outer_snapshot
 from tests.test_lora_critic_execution import _worker
 
@@ -143,16 +144,16 @@ def test_target_reset_and_empty_optimizer_replay(mode):
                     reason="Requires scheduled CUDA GPU.")
 def test_cuda_captured_fresh_control_and_transfer():
     torch.set_float32_matmul_precision("high")
-    agent = _worker("packed", device="cuda", compiled=True).agent
+    control = _worker("packed", device="cuda", compiled=False)
+    agent = control.agent
+    with pytest.raises(ValueError, match="compile"):
+        validate_training_graph(control, frozen_mean_evaluation=True)
     model = SimpleNamespace(agent=agent, cfg=agent.cfg, _obs_to_tensor=torch.as_tensor)
     obs = torch.zeros(agent.cfg.obs_shape["state"])
     root = torch.randn(1, agent.cfg.latent_dim, device="cuda")
     outer = outer_snapshot(agent)
-    fresh = FrozenGraphController(model, obs, 155)
-    try:
-        controls = [(_solve(fresh, root), fresh.runner.rng_state.clone()) for _ in range(3)]
-    finally:
-        fresh.close()
+    reference = MeanActionGraph(control, root, seed=155, warmup=4)
+    controls = [(reference(root)[0].detach().clone(), reference.rng_state.clone()) for _ in range(3)]
     controller = LoRATransferGraphController(model, obs, 155, "full")
     previous = None
     try:

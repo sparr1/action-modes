@@ -238,13 +238,18 @@ _TRAINING_PROTOCOL = "isolated_cuda_graph_with_native_diagnostics_v1"
 
 def validate_training_graph(engine, *, frozen_mean_evaluation=False):
     """Validate fresh K1 graphs, with saved mean execution allowed for evaluation."""
+    _validate_controller_graph(engine, frozen_mean_evaluation=frozen_mean_evaluation, compiled=True)
+
+
+def _validate_controller_graph(engine, *, frozen_mean_evaluation, compiled):
+    """Share workload checks with explicitly uncompiled frozen transfer solves."""
     validate_graph_workload(engine, frozen_mean_evaluation=frozen_mean_evaluation)
     for key, expected in {
         "obs": "state", "inner_solve_interval": 1,
         "inner_execution_policy_source": "primary",
         "aux_return_mode": "off", "outer_critic_target": "reward_only",
         "inner_sac_critic_target": "reward_only",
-        "compile": True, "compile_strict": True,
+        "compile": compiled, "compile_strict": compiled,
     }.items():
         if getattr(engine.cfg, key, expected) != expected:
             raise ValueError(f"Training CUDA graph requires {key}={expected!r}.")

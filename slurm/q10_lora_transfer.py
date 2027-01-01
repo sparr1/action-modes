@@ -61,7 +61,7 @@ def prepare(root, row):
               "inner_rollout_horizon": 3, "inner_rollouts_per_round": 128,
               "inner_replay_capacity": 5120, "inner_solve_interval": 1,
               "inner_actor_writeback_coef": 0., "inner_critic_writeback_coef": 0.,
-              "critic_ensemble_backend": "vmap", "compile": True, "compile_strict": True,
+              "critic_ensemble_backend": "vmap", "compile": False, "compile_strict": False,
               "inner_cuda_graph": True, "wandb": False, "wandb_mode": "disabled"}
     checks.update(inner_critic_lora_rank=RANK, inner_actor_adaptation="clone",
                   inner_critic_adaptation="lora_rl", inner_critic_execution="packed",
@@ -219,7 +219,7 @@ def evaluate(root, index, smoke_steps=0):
                   f'elapsed {time.perf_counter()-started:.2f}s',flush=True)
         if before != _outer_state_digest(model) or runner.calls != count*length:
             raise RuntimeError("Outer state mutation or unexpected number of solves")
-        row.update(graph_rng_sha256=rng_ends, backend="compiled", cluster="oscar",
+        row.update(graph_rng_sha256=rng_ends, backend="eager", cluster="oscar",
                    job=job, gpu=torch.cuda.get_device_name(), commit=commit,
                    torch_version=str(torch.__version__), config=_jsonable(vars(model.cfg)),
                    seed=eval_seed, smoke_steps=smoke_steps, frozen=True, outer_sha256=before,

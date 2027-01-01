@@ -5,8 +5,8 @@
   "shared_alg_params": {
     "wandb": false,
     "wandb_mode": "disabled",
-    "compile": true,
-    "compile_strict": true,
+    "compile": false,
+    "compile_strict": false,
     "critic_ensemble_backend": "vmap",
     "inner_cuda_graph": true,
     "inner_diagnostic_rollouts": 0,

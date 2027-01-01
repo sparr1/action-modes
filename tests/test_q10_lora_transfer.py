@@ -36,6 +36,7 @@ def test_recipe_and_dose():
         params = dict(cfg['shared_alg_params'])
         params.update(cfg['comparisons']['ablation']['variants'][f'j{j}']['alg_params'])
         assert params['inner_critic_lora_rank'] == 32 and params['inner_critic_execution'] == 'packed'
+        assert params["inner_cuda_graph"] and not params["compile"] and not params["compile_strict"]
         assert not params['wandb'] and params['wandb_mode'] == 'disabled'
         work = q.workload(params)
         assert work['inner_critic_optimizer_steps'] == work['inner_critic_target_updates'] == 16*j

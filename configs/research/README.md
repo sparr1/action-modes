@@ -449,7 +449,9 @@ The dense target starts from the resulting effective online weights.
 | full | Keep A and halve B | Average previous and prior |
 
 The base input and hidden weight matrices remain frozen. Scaling only B
-carries half the previous product BA. All four methods draw the same fresh
+carries half the previous product BA. This study captures eager PyTorch operations in a CUDA graph with Torch
+compilation disabled for cross-process action pairing. Training retains
+its strict compilation requirement. All four methods draw the same fresh
 initializers before any transfer and begin every episode with fresh weights.
 The first real action and the graph RNG state at each episode boundary
 must agree within checkpoint and budget on the same GPU model.

@@ -8,7 +8,7 @@ import torch
 from .common.lora import update_lora_rl_target_
 from .frozen_graph import FrozenGraphController, MeanActionGraph
 from .inner_improvement import InnerImprovementEngine
-from .whole_inner_graph import validate_training_graph
+from .whole_inner_graph import _validate_controller_graph
 
 
 PROTOCOL = "frozen_mean_lora_transfer_graph_v1"
@@ -92,7 +92,7 @@ class LoRATransferGraphController(FrozenGraphController):
     def __init__(self, model, observation, seed, mode, rho=0.5):
         self.model = model
         self.engine = model.agent.inner_engine
-        validate_training_graph(self.engine, frozen_mean_evaluation=True)
+        _validate_controller_graph(self.engine, frozen_mean_evaluation=True, compiled=False)
         worker = _LoRATransferWorker(model.agent, mode, rho)
         with torch.no_grad():
             obs = model._obs_to_tensor(observation).to(model.agent.device).unsqueeze(0)
