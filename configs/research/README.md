@@ -507,3 +507,21 @@ the same device model. Keep first actions and RNG paired within each budget.
 Six rounds generate 2,304 imagined transitions and update the critic 96 times
 and the actor 24 times. Compare with fresh J = 8 using the same checkpoint
 and initial episode states. GPU latency ratios require matching hardware.
+
+### Fresh rank-32 adapter learning rates
+
+Use a distinct output directory and pass `adapter-lr` as the fifth argument to
+`slurm/q10_lora_transfer.sbatch`, or `--lr-sweep` to the Python worker.
+The [learning-rate grid](ambi_q10_lora_lr.json) uses the Walk transfer preset
+with fresh adapters and no transfer. Indices 0–23 iterate over rounds (2, 4),
+training seeds (55, 56, 57) and then adapter rates (1e-4, 3e-4, 1e-3, 3e-3).
+Only A and B use this rate. The actor and all other trainable critic tensors
+keep 3e-4. The worker verifies the parameter groups after graph capture.
+Use the receipt fields `adapter_lr` and `optimizer_lrs` for this comparison.
+The inherited learner configuration still describes the dense learning rate.
+
+Reuse matching 3e-4 fresh controls from the component study (indices
+0, 4, 8, 12, 16, 20 in that study). Pair by checkpoint and budget, checking
+initial observations and graph RNG at episode boundaries. Different rates
+can change even the first executed action. Use ten consecutive full episodes
+per checkpoint and summarize within-seed return differences across seeds.

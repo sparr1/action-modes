@@ -25,6 +25,7 @@ from RL.tdmpc2_core.lora_transfer_graph import PROTOCOL, MODES, LoRATransferGrap
 from RL.tdmpc2_core.transfer_probes import TransferProbes
 
 MATRIX = Path(__file__).resolve().parents[1] / "configs/research/ambi_q10_lora_transfer.json"
+LR_MATRIX = MATRIX.with_name("ambi_q10_lora_lr.json")
 SEED = 255
 RHO = 0.5
 RANK = 32
@@ -55,6 +56,42 @@ def adapter_cell(index, *, rounds=8):
     return dict(index=index, task="humanoid-walk", training_seed=seed, checkpoint_step=300_000,
                 J=rounds, method="adapters" if rho else "fresh", rank=rank,
                 actor_rho=0., adapter_rho=rho, auxiliary_rho=0.)
+
+
+def lr_cell(index):
+    """Vary just the adapter learning rate within each fresh rank-32 block."""
+    spec = LR_MATRIX.read_bytes()
+    cfg = json.loads(spec)
+    grid = [(j, seed, lr) for j in cfg["rounds"] for seed in cfg["training_seeds"]
+            for lr in cfg["adapter_lrs"]]
+    if type(index) is not int or not 0 <= index < len(grid):
+        raise ValueError("Invalid learning-rate cell")
+    rounds, seed, lr = grid[index]
+    if cfg["rank"] != RANK or rounds not in (2, 4):
+        raise ValueError("Unexpected learning-rate study rank or budget")
+    control = cell(GRID.index((rounds, seed, "fresh")))
+    return dict(control, index=index, adapter_lr=lr, lr_matrix_sha256=hashlib.sha256(spec).hexdigest())
+
+
+def check_optimizer_lrs(pool, adapter_lr):
+    """Audit the actual per-parameter rates used to capture the graph."""
+    rates = {}
+    for component in ("actor", "critic"):
+        module = getattr(pool, component)
+        optimizer = getattr(pool, component + "_optim")
+        lookup = {id(p): float(group["lr"]) for group in optimizer.param_groups for p in group["params"]}
+        for name, p in module.named_parameters():
+            if p.requires_grad:
+                suffix = name.rsplit(".", 1)[-1]
+                key = suffix if suffix in ("lora_A", "lora_B") else component
+                value = lookup.pop(id(p))
+                if rates.setdefault(key, value) != value:
+                    raise RuntimeError(f"Inconsistent learning rates for {key}")
+        if lookup:
+            raise RuntimeError(f"Unexpected {component} optimizer parameters")
+    if rates != dict(lora_A=adapter_lr, lora_B=adapter_lr, actor=.0003, critic=.0003):
+        raise RuntimeError(f"Unexpected learning rates: {rates}")
+    return rates
 
 
 def prepare(root, row):
@@ -152,12 +189,18 @@ def workload(params):
     return work
 
 
-def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False, rounds=8, cluster="oscar"):
+def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False, lr_sweep=False,
+             rounds=8, cluster="oscar"):
     started = time.perf_counter()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if not adapter_sweep and rounds != 8:
         raise ValueError("A fixed budget requires the adapter sweep")
-    row = adapter_cell(index, rounds=rounds) if adapter_sweep else cell(index)
+    if lr_sweep and adapter_sweep:
+        raise ValueError("Choose only one LoRA sweep")
+    if lr_sweep:
+        row = lr_cell(index)
+    else:
+        row = adapter_cell(index, rounds=rounds) if adapter_sweep else cell(index)
     eval_seed = SEED
     job = os.environ['SLURM_JOB_ID']
     path = root / (f"smoke/{job}" if smoke_steps else "results") / f"cell-{index:03d}.json"
@@ -183,7 +226,11 @@ def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False, rounds=8, clust
         model.agent.inner_engine.reset_for_evaluation(eval_seed, reuse_action_pool=True)
         probe = TransferProbes(model)
         rhos = (row["adapter_rho"], row["auxiliary_rho"])
-        controller = LoRATransferGraphController(model, obs, eval_seed, row["method"], max(rhos))
+        controller = LoRATransferGraphController(
+            model, obs, eval_seed, row["method"], max(rhos), adapter_lr=row.get("adapter_lr"))
+        if lr_sweep:
+            row["optimizer_lrs"] = check_optimizer_lrs(
+                controller.runner.engine._action_pool, row["adapter_lr"])
         rng_ends = []
         controller.reset_episode(eval_seed)
         runner = controller.runner
@@ -265,8 +312,11 @@ if __name__ == '__main__':
     parser.add_argument("root", type=Path)
     parser.add_argument("index", type=int)
     parser.add_argument("--smoke-steps", type=int, default=0)
-    parser.add_argument("--adapter-sweep", action="store_true",
-                        help="Select the rank-by-retention grid instead of the component study.")
+    sweep = parser.add_mutually_exclusive_group()
+    sweep.add_argument("--adapter-sweep", action="store_true",
+                       help="Select the rank-by-retention grid instead of the component study.")
+    sweep.add_argument("--lr-sweep", action="store_true",
+                       help="Vary both adapter rates together on fresh rank-32 critics.")
     parser.add_argument("--rounds", type=int, choices=(6, 8), default=8)
     parser.add_argument("--cluster", choices=("oscar", "hydra"), default="oscar")
     args = parser.parse_args()
@@ -276,4 +326,4 @@ if __name__ == '__main__':
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
     evaluate(args.root, args.index, args.smoke_steps, adapter_sweep=args.adapter_sweep,
-             rounds=args.rounds, cluster=args.cluster)
+             lr_sweep=args.lr_sweep, rounds=args.rounds, cluster=args.cluster)

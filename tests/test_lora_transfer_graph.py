@@ -41,8 +41,8 @@ def _solve(controller, root):
     return controller.act(root, eval_mode=True, collect_diagnostics=False)[0].detach().clone()
 
 
-def _cpu_controller(reference, mode, rho):
-    worker = _LoRATransferWorker(reference.agent, mode, rho)
+def _cpu_controller(reference, mode, rho, *, adapter_lr=None):
+    worker = _LoRATransferWorker(reference.agent, mode, rho, adapter_lr=adapter_lr)
     worker.rng = reference.rng  # The graph RNG uses the forked PyTorch stream.
 
     class EagerRunner:
@@ -56,6 +56,60 @@ def _cpu_controller(reference, mode, rho):
     controller.engine = SimpleNamespace(action_index=0)
     controller.begin_episode()
     return controller
+
+
+@pytest.mark.parametrize("lr", [0, -1, True, "0.003", float("inf"), float("nan")])
+def test_invalid_adapter_lr(lr):
+    with pytest.raises(ValueError, match="adapter_lr"):
+        _LoRATransferWorker(_worker("packed").agent, "fresh", 0., adapter_lr=lr)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not os.environ.get("SLURM_JOB_ID") or not torch.cuda.is_available(),
+    reason="Requires scheduled CUDA GPU."))])
+def test_adapter_lr_changes_only_factor_updates_on_first_critic_step(device):
+    reference = _worker("packed", device=device)
+    cfg = reference.cfg
+    cfg.inner_critic_lr = 3e-4
+    cfg.inner_rounds = cfg.inner_critic_updates_per_round = 1
+    root = torch.randn(1, cfg.latent_dim, device=device)
+    model = SimpleNamespace(agent=reference.agent, cfg=cfg, _obs_to_tensor=torch.as_tensor)
+    obs = torch.zeros(cfg.obs_shape["state"])
+
+    def run(lr):
+        if device == "cuda":
+            controller = LoRATransferGraphController(model, obs, 155, "fresh", adapter_lr=lr)
+        else:
+            controller = _cpu_controller(reference, "fresh", 0., adapter_lr=lr)
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.default_generator.manual_seed(155)
+                action = _solve(controller, root)
+            pool = controller.runner.engine._action_pool
+            groups = pool.critic_optim.param_groups
+            rates = {id(p): g["lr"] for g in groups for p in g["params"]}
+            for name, param in pool.critic.named_parameters():
+                if param.requires_grad:
+                    factor = name.endswith((".lora_A", ".lora_B"))
+                    assert rates[id(param)] == (lr if factor and lr is not None else 3e-4)
+                else:
+                    assert id(param) not in rates
+            assert all(g["lr"] == cfg.inner_actor_lr for g in pool.actor_optim.param_groups)
+            return action, deepcopy(pool.critic.state_dict())
+        finally:
+            if device == "cuda":
+                controller.close()
+
+    baseline = run(None)
+    assert_tree_close(run(3e-4), baseline)
+    _, faster = run(3e-3)
+    # B starts at zero, so the first AdamW step scales directly with its LR.
+    for key, value in baseline[1].items():
+        if key.endswith(".lora_B"):
+            assert value.count_nonzero()
+            torch.testing.assert_close(faster[key], 10 * value, atol=1e-8, rtol=1e-5)
+        elif not key.endswith(".lora_A"):
+            assert torch.equal(faster[key], value)
 
 
 def _check_snapshot(controller, previous, adapter, auxiliary):

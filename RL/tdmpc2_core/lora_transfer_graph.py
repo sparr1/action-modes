@@ -1,6 +1,7 @@
 """Within-episode transfer of a frozen AMBI learner's previous LoRA critic."""
 
 from copy import deepcopy
+from math import isfinite
 from numbers import Real
 
 import torch
@@ -27,10 +28,16 @@ def _coefficients(mode, rho):
 class _LoRATransferWorker(InnerImprovementEngine):
     """Use the previous online solution left in the graph's private action pool."""
 
-    def __init__(self, agent, mode, rho):
+    def __init__(self, agent, mode, rho, *, adapter_lr=None):
         super().__init__(agent)
         self._whole_graph_worker = True
         self.rhos = _coefficients(mode, rho)
+        if adapter_lr is not None:
+            if (isinstance(adapter_lr, bool) or not isinstance(adapter_lr, Real)
+                    or not isfinite(adapter_lr) or adapter_lr <= 0):
+                raise ValueError("LoRA adapter_lr must be finite and positive.")
+            adapter_lr = float(adapter_lr)
+        self.adapter_lr = adapter_lr
         for key, value in {
             "inner_critic_adaptation": "lora_rl", "inner_critic_lora_layers": "input_hidden",
             "inner_critic_execution": "packed", "inner_critic_target_initialization": "online",
@@ -44,6 +51,20 @@ class _LoRATransferWorker(InnerImprovementEngine):
         self.initial_critic = None
         self.dense_initial = deepcopy(self._critic_base).requires_grad_(False).eval()
         self.dense_final = deepcopy(self.dense_initial)
+
+    def _new_optimizer(self, module, component):
+        optimizer = super()._new_optimizer(module, component)
+        if component == "critic" and self.adapter_lr is not None:
+            # Bind the learning rate before graph warmup and capture. Match the
+            # actual factors even if the group order changes or decay is zero.
+            factors = {id(p) for name, p in module.named_parameters()
+                       if name.endswith((".lora_A", ".lora_B"))}
+            matches = [group for group in optimizer.param_groups
+                       if {id(p) for p in group["params"]} == factors]
+            if not factors or len(matches) != 1:
+                raise RuntimeError("Expected a dedicated LoRA A/B optimizer group.")
+            matches[0]["lr"] = self.adapter_lr
+        return optimizer
 
     @torch.no_grad()
     def _reset_action_component(self, component, module, outer):
@@ -89,11 +110,11 @@ class _LoRATransferWorker(InnerImprovementEngine):
 class LoRATransferGraphController(FrozenGraphController):
     """Call begin_episode() to forget weights while advancing the same RNG stream."""
 
-    def __init__(self, model, observation, seed, mode, rho=0.5):
+    def __init__(self, model, observation, seed, mode, rho=0.5, *, adapter_lr=None):
         self.model = model
         self.engine = model.agent.inner_engine
         _validate_controller_graph(self.engine, frozen_mean_evaluation=True, compiled=False)
-        worker = _LoRATransferWorker(model.agent, mode, rho)
+        worker = _LoRATransferWorker(model.agent, mode, rho, adapter_lr=adapter_lr)
         with torch.no_grad():
             obs = model._obs_to_tensor(observation).to(model.agent.device).unsqueeze(0)
             root = model.agent.model.encode(obs).detach()

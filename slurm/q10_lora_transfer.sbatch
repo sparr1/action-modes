@@ -9,6 +9,7 @@ smoke=${4:-0}
 index=${SLURM_ARRAY_TASK_ID:?missing cell index}
 case "${5:-components}" in
     components) study=() ;;
+    adapter-lr) study=(--lr-sweep) ;;
     adapters-j8) study=(--adapter-sweep) ;;
     adapters-j6) study=(--adapter-sweep --rounds 6) ;;
     *) exit 2 ;;

@@ -125,3 +125,36 @@ def test_j6_only_changes_rounds_and_dependent_work():
     for bad in (4, 12, True, 6.0):
         with pytest.raises(ValueError, match="six or eight"):
             q.adapter_cell(0, rounds=bad)
+
+
+def test_lr_grid_matches_fresh_controls_except_adapter_lr():
+    for i in (-1, True, 24, 0.):
+        with pytest.raises(ValueError, match="learning-rate cell"):
+            q.lr_cell(i)
+    for block, control in enumerate((0, 4, 8, 12, 16, 20)):
+        for offset, lr in enumerate((1e-4, 3e-4, 1e-3, 3e-3)):
+            index = 4 * block + offset
+            row = q.lr_cell(index)
+            assert len(row.pop("lr_matrix_sha256")) == 64
+            assert row == dict(q.cell(control), index=index, adapter_lr=lr)
+    with pytest.raises(ValueError, match="one LoRA sweep"):
+        q.evaluate(None, 0, adapter_sweep=True, lr_sweep=True)
+
+
+def test_capture_rate_audit_checks_both_factors_and_dense_parameters():
+    from types import SimpleNamespace
+    from RL.tdmpc2_core.common.lora import LoRARLLinear
+    critic = LoRARLLinear(torch.nn.Linear(5, 4), 2)
+    actor = torch.nn.Linear(3, 2)
+    pool = SimpleNamespace(
+        actor=actor, critic=critic,
+        actor_optim=torch.optim.Adam(actor.parameters(), lr=3e-4),
+        critic_optim=torch.optim.AdamW([
+            {"params": [critic.base.bias]},
+            {"params": [critic.lora_A, critic.lora_B], "lr": 1e-3},
+        ], lr=3e-4))
+    assert q.check_optimizer_lrs(pool, 1e-3) == dict(
+        actor=3e-4, critic=3e-4, lora_A=1e-3, lora_B=1e-3)
+    pool.critic_optim.param_groups[0]["lr"] = 1e-3
+    with pytest.raises(RuntimeError, match="Unexpected learning rates"):
+        q.check_optimizer_lrs(pool, 1e-3)
