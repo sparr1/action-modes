@@ -474,3 +474,24 @@ critic error and actor-gradient direction with frozen model predictions
 at decisions 0, 1, every 25 through 475, and 499. They use separate random
 draws and are excluded from action latency. Only decision 1 compares
 transfer at an identical state across methods by design.
+
+### J = 8 adapter strength by rank
+
+Use a separate output root for this comparison. Pass `adapters-j8` as the fifth
+argument to `slurm/q10_lora_transfer.sbatch` or `--adapter-sweep` to the Python
+worker. The J = 8 preset and episode protocol are unchanged. The worker sets
+the rank in the resolved configuration before constructing the learner.
+
+The 45 cells are ordered by rank (8, 16, 32), then training seed (55, 56, 57),
+then adapter retention (0, 0.25, 0.5, 0.75, 1). Retention zero uses fresh
+random A and zero B. Positive retention carries the previous final A and
+multiplies B by the coefficient. At one, both factors carry without decay.
+The actor and the remaining critic parameters start from the prior at each
+decision. The start of every episode is fresh, including at retention one.
+
+Use checkpoint-paired returns against fresh adaptation at the same rank.
+Require matching first actions and planner RNG within each rank and training
+seed. Different ranks consume different numbers of random draws. Cells 30,
+35 and 40 correspond to cells 24, 25 and 26 of the rank-32 component study.
+Reuse those controls when the checkpoint hashes, configuration, GPU model,
+initial actions and random streams agree. Preserve the original receipts.

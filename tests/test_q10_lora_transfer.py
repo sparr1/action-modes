@@ -71,3 +71,41 @@ def test_result_cannot_be_replaced(tmp_path):
         q.publish(p, q.cell(1))
     assert json.loads(p.read_text()) == q.cell(3)
     assert q.digest(np.zeros((2, 2))) != q.digest(np.zeros(4))
+
+
+def test_j8_grid_matches_existing_fresh_controls():
+    assert len(q.ADAPTER_GRID) == len(set(q.ADAPTER_GRID)) == 45
+    for i in (-1, 45, True, .5):
+        with pytest.raises(ValueError):
+            q.adapter_cell(i)
+    for i, old in [(30, 24), (35, 25), (40, 26)]:
+        assert dict(q.adapter_cell(i), index=old) == q.cell(old)
+    matrix = q.load_preset_matrix(q.MATRIX)
+    for i in range(45):
+        row = q.adapter_cell(i)
+        assert row["rank"] == (8, 16, 32)[i//15]
+        assert row["training_seed"] == 55 + i//5 % 3
+        assert row["J"] == 8 and row["auxiliary_rho"] == row["actor_rho"] == 0
+        assert row["adapter_rho"] == (i%5)/4
+        assert row["method"] == ("adapters" if i%5 else "fresh")
+        params = dict(matrix['shared_alg_params'], inner_critic_lora_rank=row["rank"])
+        work = q.workload(params)
+        assert work["inner_critic_trainable_params"] == (714370, 879890, 1210930)[i//15]
+        assert work["inner_model_steps"] == 3072 and work["inner_replay_draws"] == 40960
+
+
+@pytest.mark.parametrize('index', range(5))
+def test_j8_retention_audit(index):
+    row = q.adapter_cell(index)
+    ctrl = _cpu_controller(_worker("packed"), row["method"], row["adapter_rho"])
+    worker = ctrl.runner.engine
+    root = torch.randn(1, worker.cfg.latent_dim)
+    _solve(ctrl, root)
+    first = ctrl.raw_snapshot()
+    q.verify_mix(first, None, worker, (0., 0.))
+    donor = {k: v.detach().clone() for k, v in first[3].named_parameters()}
+    _solve(ctrl, root)
+    q.verify_mix(ctrl.raw_snapshot(), donor, worker, (row["adapter_rho"], 0.))
+    ctrl.begin_episode()
+    _solve(ctrl, root)
+    q.verify_mix(ctrl.raw_snapshot(), None, worker, (0., 0.))

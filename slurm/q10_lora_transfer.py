@@ -1,4 +1,4 @@
-"""Factorial transfer of rank-32 critic adapters and dense auxiliaries on Q10 Walk."""
+"""Factorial and adapter-only LoRA critic transfer on frozen Q10 Walk checkpoints."""
 import argparse
 import hashlib
 import json
@@ -30,6 +30,8 @@ RHO = 0.5
 RANK = 32
 GRID = [(j, seed, mode) for j in (2, 4, 8) for seed in (55, 56, 57)
         for mode in (MODES if j != 8 else ("fresh",))]
+ADAPTER_GRID = [(rank, seed, rho) for rank in (8, 16, 32) for seed in (55, 56, 57)
+                for rho in (0., .25, .5, .75, 1.)]
 PROBE_STEPS = (0, 1, *range(25, 500, 25), 499)
 
 
@@ -41,6 +43,16 @@ def cell(index):
                 J=rounds, method=method, rank=RANK, actor_rho=0.,
                 adapter_rho=RHO if method in ("adapters", "full") else 0.,
                 auxiliary_rho=RHO if method in ("auxiliary", "full") else 0.)
+
+
+def adapter_cell(index):
+    """Hold the budget at eight rounds. Zero restores the ordinary fresh LoRA solver."""
+    if type(index) is not int or not 0 <= index < len(ADAPTER_GRID):
+        raise ValueError("Invalid J8 adapter cell")
+    rank, seed, rho = ADAPTER_GRID[index]
+    return dict(index=index, task="humanoid-walk", training_seed=seed, checkpoint_step=300_000,
+                J=8, method="adapters" if rho else "fresh", rank=rank,
+                actor_rho=0., adapter_rho=rho, auxiliary_rho=0.)
 
 
 def prepare(root, row):
@@ -56,6 +68,10 @@ def prepare(root, row):
     matrix = load_preset_matrix(MATRIX)
     resolved = resolve_preset(MATRIX, f"ablation/j{row['J']}", matrix=matrix, checkpoint_context=ctx)
     params = resolved['algorithm_config']['alg_params']
+    # Keep the same base preset and evaluation stream as the paired J8 controls.
+    if params["inner_critic_lora_rank"] != RANK or row["rank"] not in (8, 16, 32):
+        raise ValueError("Unexpected base or study LoRA rank")
+    params["inner_critic_lora_rank"] = row["rank"]
     checks = {**Q10_CRITIC_PROFILE, "inner_batch_size": 256, "inner_rounds": row['J'],
               "inner_critic_updates_per_round": 16, "inner_actor_updates_per_round": 4,
               "inner_rollout_horizon": 3, "inner_rollouts_per_round": 128,
@@ -63,7 +79,7 @@ def prepare(root, row):
               "inner_actor_writeback_coef": 0., "inner_critic_writeback_coef": 0.,
               "critic_ensemble_backend": "vmap", "compile": False, "compile_strict": False,
               "inner_cuda_graph": True, "wandb": False, "wandb_mode": "disabled"}
-    checks.update(inner_critic_lora_rank=RANK, inner_actor_adaptation="clone",
+    checks.update(inner_critic_lora_rank=row["rank"], inner_actor_adaptation="clone",
                   inner_critic_adaptation="lora_rl", inner_critic_execution="packed",
                   inner_critic_lora_layers="input_hidden", inner_critic_lora_scale=1.,
                   inner_critic_lora_weight_decay=.0002, inner_critic_lr=.0003,
@@ -126,16 +142,18 @@ def verify_mix(raw, previous, worker, rhos):
 def workload(params):
     work = expected_workload(params)
     critic_steps = work["inner_critic_optimizer_steps"]
-    work.update(inner_critic_trainable_params=1_210_930, inner_actor_trainable_params=548_906,
+    # Two rank-r pairs per Q head, plus biases, normalizations and output heads.
+    count = 10 * (params["inner_critic_lora_rank"] * (533 + 3*512) + 6*512 + 513*101)
+    work.update(inner_critic_trainable_params=count, inner_actor_trainable_params=548_906,
                 inner_critic_target_updates=critic_steps, inner_temperature_optimizer_steps=0,
                 inner_replay_draws=256 * (critic_steps + work["inner_actor_optimizer_steps"]))
     return work
 
 
-def evaluate(root, index, smoke_steps=0):
+def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False):
     started = time.perf_counter()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    row = cell(index)
+    row = adapter_cell(index) if adapter_sweep else cell(index)
     eval_seed = SEED
     job = os.environ['SLURM_JOB_ID']
     path = root / (f"smoke/{job}" if smoke_steps else "results") / f"cell-{index:03d}.json"
@@ -161,7 +179,7 @@ def evaluate(root, index, smoke_steps=0):
         model.agent.inner_engine.reset_for_evaluation(eval_seed, reuse_action_pool=True)
         probe = TransferProbes(model)
         rhos = (row["adapter_rho"], row["auxiliary_rho"])
-        controller = LoRATransferGraphController(model, obs, eval_seed, row["method"], RHO)
+        controller = LoRATransferGraphController(model, obs, eval_seed, row["method"], max(rhos))
         rng_ends = []
         controller.reset_episode(eval_seed)
         runner = controller.runner
@@ -243,10 +261,12 @@ if __name__ == '__main__':
     parser.add_argument("root", type=Path)
     parser.add_argument("index", type=int)
     parser.add_argument("--smoke-steps", type=int, default=0)
+    parser.add_argument("--adapter-sweep", action="store_true",
+                        help="Select the J8 rank-by-retention grid instead of the component study.")
     args = parser.parse_args()
     if os.environ.get("WANDB_MODE") != "disabled":
         raise RuntimeError("WANDB_MODE must be disabled")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
-    evaluate(args.root, args.index, args.smoke_steps)
+    evaluate(args.root, args.index, args.smoke_steps, adapter_sweep=args.adapter_sweep)

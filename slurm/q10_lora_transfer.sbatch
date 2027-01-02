@@ -7,6 +7,11 @@ python=$2
 sha=$3
 smoke=${4:-0}
 index=${SLURM_ARRAY_TASK_ID:?missing cell index}
+case "${5:-components}" in
+    components) study=() ;;
+    adapters-j8) study=(--adapter-sweep) ;;
+    *) exit 2 ;;
+esac
 test "$(git rev-parse HEAD)" = "$sha"
 test -z "$(git --no-optional-locks status --porcelain --untracked-files=all)"
 export WANDB_MODE=disabled PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MUJOCO_GL=egl
@@ -31,6 +36,6 @@ fi
 if [[ "$smoke" == tests ]]; then
     srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m pytest -q -p no:cacheprovider tests/test_lora_transfer_graph.py tests/test_q10_lora_transfer.py tests/test_transfer_probes.py
 else
-    srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_lora_transfer "$root" "$index" --smoke-steps "$smoke"
+    srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_lora_transfer "$root" "$index" --smoke-steps "$smoke" "${study[@]}"
 fi
 echo "Finish $(date -Is)"
