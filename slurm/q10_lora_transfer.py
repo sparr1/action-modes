@@ -45,13 +45,15 @@ def cell(index):
                 auxiliary_rho=RHO if method in ("auxiliary", "full") else 0.)
 
 
-def adapter_cell(index):
-    """Hold the budget at eight rounds. Zero restores the ordinary fresh LoRA solver."""
+def adapter_cell(index, *, rounds=8):
+    """Use a fixed six- or eight-round budget. Zero restores the ordinary fresh LoRA solver."""
+    if type(rounds) is not int or rounds not in (6, 8):
+        raise ValueError("Expected six or eight refinement rounds")
     if type(index) is not int or not 0 <= index < len(ADAPTER_GRID):
-        raise ValueError("Invalid J8 adapter cell")
+        raise ValueError("Invalid adapter cell")
     rank, seed, rho = ADAPTER_GRID[index]
     return dict(index=index, task="humanoid-walk", training_seed=seed, checkpoint_step=300_000,
-                J=8, method="adapters" if rho else "fresh", rank=rank,
+                J=rounds, method="adapters" if rho else "fresh", rank=rank,
                 actor_rho=0., adapter_rho=rho, auxiliary_rho=0.)
 
 
@@ -150,10 +152,12 @@ def workload(params):
     return work
 
 
-def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False):
+def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False, rounds=8, cluster="oscar"):
     started = time.perf_counter()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    row = adapter_cell(index) if adapter_sweep else cell(index)
+    if not adapter_sweep and rounds != 8:
+        raise ValueError("A fixed budget requires the adapter sweep")
+    row = adapter_cell(index, rounds=rounds) if adapter_sweep else cell(index)
     eval_seed = SEED
     job = os.environ['SLURM_JOB_ID']
     path = root / (f"smoke/{job}" if smoke_steps else "results") / f"cell-{index:03d}.json"
@@ -237,7 +241,7 @@ def evaluate(root, index, smoke_steps=0, *, adapter_sweep=False):
                   f'elapsed {time.perf_counter()-started:.2f}s',flush=True)
         if before != _outer_state_digest(model) or runner.calls != count*length:
             raise RuntimeError("Outer state mutation or unexpected number of solves")
-        row.update(graph_rng_sha256=rng_ends, backend="eager", cluster="oscar",
+        row.update(graph_rng_sha256=rng_ends, backend="eager", cluster=cluster,
                    job=job, gpu=torch.cuda.get_device_name(), commit=commit,
                    torch_version=str(torch.__version__), config=_jsonable(vars(model.cfg)),
                    seed=eval_seed, smoke_steps=smoke_steps, frozen=True, outer_sha256=before,
@@ -262,11 +266,14 @@ if __name__ == '__main__':
     parser.add_argument("index", type=int)
     parser.add_argument("--smoke-steps", type=int, default=0)
     parser.add_argument("--adapter-sweep", action="store_true",
-                        help="Select the J8 rank-by-retention grid instead of the component study.")
+                        help="Select the rank-by-retention grid instead of the component study.")
+    parser.add_argument("--rounds", type=int, choices=(6, 8), default=8)
+    parser.add_argument("--cluster", choices=("oscar", "hydra"), default="oscar")
     args = parser.parse_args()
     if os.environ.get("WANDB_MODE") != "disabled":
         raise RuntimeError("WANDB_MODE must be disabled")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     torch.set_float32_matmul_precision("high")
-    evaluate(args.root, args.index, args.smoke_steps, adapter_sweep=args.adapter_sweep)
+    evaluate(args.root, args.index, args.smoke_steps, adapter_sweep=args.adapter_sweep,
+             rounds=args.rounds, cluster=args.cluster)

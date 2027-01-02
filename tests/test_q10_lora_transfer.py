@@ -109,3 +109,19 @@ def test_j8_retention_audit(index):
     ctrl.begin_episode()
     _solve(ctrl, root)
     q.verify_mix(ctrl.raw_snapshot(), None, worker, (0., 0.))
+
+
+def test_j6_only_changes_rounds_and_dependent_work():
+    matrix = q.load_preset_matrix(q.MATRIX)
+    assert matrix["comparisons"]["ablation"]["variants"]["j6"]["alg_params"] == {"inner_rounds": 6}
+    for i in range(45):
+        row = q.adapter_cell(i, rounds=6)
+        assert row == dict(q.adapter_cell(i), J=6)
+        params = dict(matrix['shared_alg_params'], inner_critic_lora_rank=row["rank"], inner_rounds=6)
+        work = q.workload(params)
+        assert work["inner_model_steps"] == 2304 and work["inner_replay_draws"] == 30720
+        assert work["inner_critic_target_updates"] == work["inner_critic_optimizer_steps"] == 96
+        assert work["inner_actor_optimizer_steps"] == 24
+    for bad in (4, 12, True, 6.0):
+        with pytest.raises(ValueError, match="six or eight"):
+            q.adapter_cell(0, rounds=bad)

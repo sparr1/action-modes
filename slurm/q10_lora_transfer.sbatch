@@ -10,13 +10,19 @@ index=${SLURM_ARRAY_TASK_ID:?missing cell index}
 case "${5:-components}" in
     components) study=() ;;
     adapters-j8) study=(--adapter-sweep) ;;
+    adapters-j6) study=(--adapter-sweep --rounds 6) ;;
     *) exit 2 ;;
 esac
 test "$(git rev-parse HEAD)" = "$sha"
 test -z "$(git --no-optional-locks status --porcelain --untracked-files=all)"
 export WANDB_MODE=disabled PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MUJOCO_GL=egl
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 TORCHINDUCTOR_COMPILE_THREADS=1
-scratch="$root/cache"
+cluster=${6:-oscar}
+case "$cluster" in
+    hydra) scratch=/ltmp ;;
+    oscar) scratch="$root/cache" ;;
+    *) exit 2 ;;
+esac
 cache=$(mktemp -d "$scratch/q10-lora-$SLURM_JOB_ID.XXXXXXXX")
 trap 'rm -rf --one-file-system -- "$cache"' EXIT
 mkdir -p "$cache"/{tmp,inductor,triton,xdg,cuda,extensions,wandb}
@@ -36,6 +42,6 @@ fi
 if [[ "$smoke" == tests ]]; then
     srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m pytest -q -p no:cacheprovider tests/test_lora_transfer_graph.py tests/test_q10_lora_transfer.py tests/test_transfer_probes.py
 else
-    srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_lora_transfer "$root" "$index" --smoke-steps "$smoke" "${study[@]}"
+    srun --unbuffered --kill-on-bad-exit=1 "$python" -B -m slurm.q10_lora_transfer "$root" "$index" --cluster "$cluster" --smoke-steps "$smoke" "${study[@]}"
 fi
 echo "Finish $(date -Is)"

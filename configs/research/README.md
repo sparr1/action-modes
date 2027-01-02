@@ -495,3 +495,15 @@ seed. Different ranks consume different numbers of random draws. Cells 30,
 35 and 40 correspond to cells 24, 25 and 26 of the rank-32 component study.
 Reuse those controls when the checkpoint hashes, configuration, GPU model,
 initial actions and random streams agree. Preserve the original receipts.
+
+### J = 6 matched adapter comparison
+
+For six rounds, use a distinct result directory and the same adapter indices
+with launcher arguments `adapters-j6 hydra` after the smoke length, or worker
+arguments `--adapter-sweep --rounds 6 --cluster hydra`. Hydra uses node-local
+temporary storage. The fresh and half-retention comparisons use offsets 0
+and 2 in each five-cell group. Match within each rank and training seed on
+the same device model. Keep first actions and RNG paired within each budget.
+Six rounds generate 2,304 imagined transitions and update the critic 96 times
+and the actor 24 times. Compare with fresh J = 8 using the same checkpoint
+and initial episode states. GPU latency ratios require matching hardware.

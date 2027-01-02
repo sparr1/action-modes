@@ -69,6 +69,12 @@
           "alg_params": {
             "inner_rounds": 8
           }
+        },
+        "j6": {
+          "description": "6 rounds per real decision",
+          "alg_params": {
+            "inner_rounds": 6
+          }
         }
       }
     }
